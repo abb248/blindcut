@@ -35,6 +35,13 @@ Every recommendation computes each user interaction $k$'s exact precision-weight
 
 $$\phi_k(i) = \sum_{j} \frac{\tau_k}{\Lambda_j}\, y_{k,j}\, x_{i,j}$$
 
+### 5. Group Recommender Engine (Pareto Frontier + Rawlsian Maximin & Nash Social Welfare + 2D SVD)
+For friend rooms ($|G| \ge 2$), naive averaging fails on polarized tastes. Blindcut filters strictly dominated candidates via the **Pareto-efficient frontier** $\mathcal{P}(M)$, then optimizes a hybrid **Rawlsian Least Misery + Nash Social Welfare** objective with MMR diversity:
+
+$$U_{\text{group}}(m) = \alpha \min_{u \in G} s_u(m) + (1 - \alpha)\left(\prod_{u \in G} \max(\epsilon, s_u(m))\right)^{1/|G|}$$
+
+Finally, centered **Singular Value Decomposition (SVD)** projects all friends and bridge titles into a shared 2D latent mood map before a secret 👍/👎/**Super Veto** ballot resolves the winner.
+
 ---
 
 ## Architecture Overview

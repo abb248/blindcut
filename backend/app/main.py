@@ -1,19 +1,29 @@
+import secrets
 from typing import Any
 
+import numpy as np
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.composer import compose_prompt_deck
 from app.config import get_settings
 from app.db import (
+    create_room_record,
     fetch_active_prompts,
     fetch_candidate_titles,
     fetch_categories,
     fetch_db_health,
+    fetch_room_state,
     fetch_sample_titles,
     fetch_session_by_id,
+    finalize_room_winner,
     insert_feedback,
     insert_session_signals,
+    join_room_record,
+    save_member_mood,
+    save_member_votes,
+    save_room_consensus,
+    update_room_status,
 )
 from app.engine import (
     build_archetype,
@@ -21,11 +31,18 @@ from app.engine import (
     infer_latent_mood,
     recommend_windows,
 )
+from app.engine.group import compute_group_consensus, resolve_room_votes
+from app.engine.recommender import _parse_embedding
 from app.schemas import (
     ComposeSessionRequest,
+    CreateRoomRequest,
     FeedbackRequest,
+    JoinRoomRequest,
     RefineSessionRequest,
+    StartRoomRequest,
+    SubmitRoomSignalsRequest,
     SubmitSessionRequest,
+    VoteRoomRequest,
 )
 
 settings = get_settings()
@@ -195,3 +212,184 @@ def submit_feedback(req: FeedbackRequest) -> dict[str, Any]:
         raise HTTPException(status_code=503, detail=f"Failed to save feedback: {exc}") from exc
 
     return {"id": fb_id, "saved": True}
+
+
+# ===================== PHASE 2: MULTIPLAYER FRIEND ROOMS =====================
+
+ROOM_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+
+def _generate_room_code() -> str:
+    return "".join(secrets.choice(ROOM_ALPHABET) for _ in range(4))
+
+
+def _serialize_room_response(state: dict[str, Any]) -> dict[str, Any]:
+    room = state["room"]
+    members = state["members"]
+    consensus_blob = room.get("candidates")
+    if isinstance(consensus_blob, dict):
+        candidates = consensus_blob.get("candidates") or []
+        compatibility = consensus_blob.get("compatibility")
+        vibe_map_2d = consensus_blob.get("vibe_map_2d")
+    else:
+        candidates = []
+        compatibility = None
+        vibe_map_2d = None
+
+    vote_summary = resolve_room_votes(members, candidates) if candidates else {"tally": {}}
+
+    return {
+        "code": room["code"].strip(),
+        "host_anon_id": room["host_anon_id"],
+        "mode": room["mode"],
+        "status": room["status"],
+        "winning_title_id": room.get("winning_title_id"),
+        "members": [
+            {
+                "anon_user_id": m["anon_user_id"],
+                "display_name": m["display_name"],
+                "submitted": m.get("mood_embedding") is not None,
+                "voted": bool(m.get("votes")),
+            }
+            for m in members
+        ],
+        "prompts": state["prompts"] if room["status"] == "playing" else [],
+        "candidates": candidates,
+        "compatibility": compatibility,
+        "vibe_map_2d": vibe_map_2d,
+        "vote_tally": vote_summary.get("tally", {}),
+    }
+
+
+@app.post("/api/rooms")
+def create_room(req: CreateRoomRequest) -> dict[str, Any]:
+    try:
+        all_prompts = fetch_active_prompts()
+        deck = compose_prompt_deck(all_prompts, mode=req.mode)
+        prompt_ids = [p["id"] for p in deck]
+        code = _generate_room_code()
+        create_room_record(
+            code=code,
+            host_anon_id=req.host_anon_id,
+            display_name=req.display_name.strip(),
+            mode=req.mode,
+            prompt_ids=prompt_ids,
+        )
+        state = fetch_room_state(code)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Failed to create room: {exc}") from exc
+
+    return _serialize_room_response(state)
+
+
+@app.post("/api/rooms/{code}/join")
+def join_room(code: str, req: JoinRoomRequest) -> dict[str, Any]:
+    clean_code = code.strip().upper()
+    state = fetch_room_state(clean_code)
+    if not state:
+        raise HTTPException(status_code=404, detail="Room not found")
+    if state["room"]["status"] not in ("lobby", "playing"):
+        raise HTTPException(status_code=409, detail="Room already finished")
+
+    join_room_record(
+        code=clean_code,
+        anon_user_id=req.anon_user_id,
+        display_name=req.display_name.strip(),
+    )
+    updated = fetch_room_state(clean_code)
+    return _serialize_room_response(updated)
+
+
+@app.get("/api/rooms/{code}")
+def get_room(code: str) -> dict[str, Any]:
+    clean_code = code.strip().upper()
+    state = fetch_room_state(clean_code)
+    if not state:
+        raise HTTPException(status_code=404, detail="Room not found")
+    return _serialize_room_response(state)
+
+
+@app.post("/api/rooms/{code}/start")
+def start_room(code: str, req: StartRoomRequest) -> dict[str, Any]:
+    clean_code = code.strip().upper()
+    state = fetch_room_state(clean_code)
+    if not state:
+        raise HTTPException(status_code=404, detail="Room not found")
+    if state["room"]["host_anon_id"] != req.host_anon_id:
+        raise HTTPException(status_code=403, detail="Only the host can start the room")
+
+    update_room_status(clean_code, "playing")
+    updated = fetch_room_state(clean_code)
+    return _serialize_room_response(updated)
+
+
+@app.post("/api/rooms/{code}/submit")
+def submit_room_signals(code: str, req: SubmitRoomSignalsRequest) -> dict[str, Any]:
+    clean_code = code.strip().upper()
+    state = fetch_room_state(clean_code)
+    if not state:
+        raise HTTPException(status_code=404, detail="Room not found")
+
+    raw_signals = [s.model_dump() for s in req.signals]
+    mood = infer_latent_mood(raw_signals, local_hour=req.local_hour)
+    posterior_axes = {k: v.to_dict() for k, v in mood.axes.items()}
+
+    session_id = insert_session_signals(
+        anon_user_id=req.anon_user_id,
+        mode=state["room"]["mode"],
+        local_hour=req.local_hour,
+        filters={"room_code": clean_code},
+        raw_signals=raw_signals,
+        category_scores=posterior_axes,
+        mood_embedding=mood.mood_embedding,
+        recommendations=[],
+    )
+    save_member_mood(
+        code=clean_code,
+        anon_user_id=req.anon_user_id,
+        session_id=session_id,
+        mood_embedding=mood.mood_embedding,
+        category_scores=posterior_axes,
+    )
+
+    refreshed = fetch_room_state(clean_code)
+    members = refreshed["members"]
+    all_submitted = len(members) >= 1 and all(m.get("mood_embedding") is not None for m in members)
+
+    if all_submitted:
+        # Compute centroid embedding strictly for pgvector candidate recall, then run
+        # exact Pareto + Rawlsian Least Misery + Nash Social Welfare over individual utilities.
+        member_embs = [_parse_embedding(m["mood_embedding"]) for m in members]
+        centroid = np.mean(np.vstack(member_embs), axis=0)
+        centroid /= max(float(np.linalg.norm(centroid)), 1e-8)
+
+        cand_pool = fetch_candidate_titles(centroid, limit=200)
+        consensus = compute_group_consensus(members, cand_pool, top_k=5)
+        save_room_consensus(clean_code, consensus)
+        refreshed = fetch_room_state(clean_code)
+
+    return _serialize_room_response(refreshed)
+
+
+@app.post("/api/rooms/{code}/vote")
+def vote_room(code: str, req: VoteRoomRequest) -> dict[str, Any]:
+    clean_code = code.strip().upper()
+    state = fetch_room_state(clean_code)
+    if not state:
+        raise HTTPException(status_code=404, detail="Room not found")
+
+    super_vetoes = sum(1 for v in req.votes.values() if v == "super_veto")
+    if super_vetoes > 1:
+        raise HTTPException(status_code=400, detail="Only 1 super_veto allowed per member")
+
+    save_member_votes(clean_code, req.anon_user_id, dict(req.votes))
+    refreshed = fetch_room_state(clean_code)
+
+    blob = refreshed["room"].get("candidates")
+    candidates = blob.get("candidates", []) if isinstance(blob, dict) else []
+    outcome = resolve_room_votes(refreshed["members"], candidates)
+    if outcome["finished"] and outcome["winning_title_id"] is not None:
+        finalize_room_winner(clean_code, int(outcome["winning_title_id"]))
+        refreshed = fetch_room_state(clean_code)
+
+    return _serialize_room_response(refreshed)

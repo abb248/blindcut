@@ -103,6 +103,25 @@ export default async function HomePage() {
           ))}
         </div>
 
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-sky-400/30 bg-sky-400/[0.06] p-5">
+          <div className="space-y-1">
+            <span className="text-[10px] font-semibold tracking-[0.25em] text-sky-300 uppercase">
+              Çok Oyunculu · Grup Uzlaşı Motoru
+            </span>
+            <h2 className="text-lg font-semibold text-stone-100">Arkadaş Ortamında mısınız?</h2>
+            <p className="text-xs text-stone-400">
+              4 haneli oda aç, herkes telefonundan çözsün — Pareto + Nash Sosyal Refah + 2D SVD
+              Haritası + Gizli Veto ile 2 dakikada ortak filmi seçin.
+            </p>
+          </div>
+          <Link
+            href="/room"
+            className="shrink-0 rounded-xl bg-sky-400 px-5 py-2.5 text-sm font-semibold text-stone-950 transition hover:bg-sky-300"
+          >
+            Arkadaş Odası Aç / Katıl →
+          </Link>
+        </div>
+
         {apiError ? (
           <div className="rounded-xl border border-rose-500/30 bg-rose-950/30 p-4 text-sm text-rose-200">
             Backend API&apos;ye ulaşılamadı ({apiError}). FastAPI sunucusunu{" "}

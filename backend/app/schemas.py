@@ -46,3 +46,32 @@ class FeedbackRequest(BaseModel):
 
 class RefineSessionRequest(BaseModel):
     exclude_title_ids: list[int] = Field(default_factory=list, max_length=100)
+
+
+VoteChoice = Literal["up", "down", "super_veto"]
+
+
+class CreateRoomRequest(BaseModel):
+    host_anon_id: str = Field(min_length=4, max_length=80)
+    display_name: str = Field(min_length=1, max_length=32)
+    mode: PlayMode = "quick"
+
+
+class JoinRoomRequest(BaseModel):
+    anon_user_id: str = Field(min_length=4, max_length=80)
+    display_name: str = Field(min_length=1, max_length=32)
+
+
+class StartRoomRequest(BaseModel):
+    host_anon_id: str = Field(min_length=4, max_length=80)
+
+
+class SubmitRoomSignalsRequest(BaseModel):
+    anon_user_id: str = Field(min_length=4, max_length=80)
+    local_hour: int = Field(ge=0, le=23)
+    signals: list[SignalItem] = Field(min_length=1, max_length=30)
+
+
+class VoteRoomRequest(BaseModel):
+    anon_user_id: str = Field(min_length=4, max_length=80)
+    votes: dict[str, VoteChoice] = Field(min_length=1, max_length=10)

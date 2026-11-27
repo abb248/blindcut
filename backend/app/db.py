@@ -229,3 +229,161 @@ def insert_feedback(
         fb_id = int(cur.fetchone()["id"])
         conn.commit()
     return fb_id
+
+
+# ===================== PHASE 2: FRIEND ROOMS =====================
+
+
+def create_room_record(
+    *,
+    code: str,
+    host_anon_id: str,
+    display_name: str,
+    mode: str,
+    prompt_ids: list[str],
+) -> dict[str, Any]:
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO rooms (code, host_anon_id, mode, status, prompt_ids)
+            VALUES (%s, %s, %s, 'lobby', %s::uuid[])
+            RETURNING code, host_anon_id, mode, status
+            """,
+            (code, host_anon_id, mode, prompt_ids),
+        )
+        room = cur.fetchone()
+        cur.execute(
+            """
+            INSERT INTO room_members (room_code, anon_user_id, display_name)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (room_code, anon_user_id) DO UPDATE SET display_name = EXCLUDED.display_name
+            """,
+            (code, host_anon_id, display_name),
+        )
+        conn.commit()
+    return dict(room)
+
+
+def join_room_record(*, code: str, anon_user_id: str, display_name: str) -> None:
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO room_members (room_code, anon_user_id, display_name)
+            VALUES (%s, %s, %s)
+            ON CONFLICT (room_code, anon_user_id) DO UPDATE SET display_name = EXCLUDED.display_name
+            """,
+            (code, anon_user_id, display_name),
+        )
+        conn.commit()
+
+
+def fetch_room_state(code: str) -> dict[str, Any] | None:
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT code, host_anon_id, mode, status, prompt_ids::text[] AS prompt_ids,
+                   candidates, winning_title_id, created_at
+            FROM rooms
+            WHERE code = %s
+            """,
+            (code,),
+        )
+        room = cur.fetchone()
+        if not room:
+            return None
+
+        cur.execute(
+            """
+            SELECT id::text AS id, anon_user_id, display_name, session_id::text AS session_id,
+                   mood_embedding::text AS mood_embedding, category_scores, votes, joined_at
+            FROM room_members
+            WHERE room_code = %s
+            ORDER BY joined_at ASC
+            """,
+            (code,),
+        )
+        members = list(cur.fetchall())
+
+        prompts: list[dict[str, Any]] = []
+        prompt_ids = room.get("prompt_ids") or []
+        if prompt_ids:
+            cur.execute(
+                """
+                SELECT id::text AS id, slug, category_id, prompt_type, payload, weight
+                FROM prompts
+                WHERE id = ANY(%s::uuid[])
+                """,
+                (prompt_ids,),
+            )
+            by_id = {r["id"]: r for r in cur.fetchall()}
+            prompts = [by_id[pid] for pid in prompt_ids if pid in by_id]
+
+    return {"room": dict(room), "members": members, "prompts": prompts}
+
+
+def update_room_status(code: str, status: str) -> None:
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute("UPDATE rooms SET status = %s WHERE code = %s", (status, code))
+        conn.commit()
+
+
+def save_member_mood(
+    *,
+    code: str,
+    anon_user_id: str,
+    session_id: str,
+    mood_embedding: Any,
+    category_scores: dict[str, Any],
+) -> None:
+    emb_lit = _vec_literal(mood_embedding)
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE room_members
+            SET session_id = %s::uuid,
+                mood_embedding = %s::vector,
+                category_scores = %s
+            WHERE room_code = %s AND anon_user_id = %s
+            """,
+            (session_id, emb_lit, Jsonb(category_scores), code, anon_user_id),
+        )
+        conn.commit()
+
+
+def save_room_consensus(code: str, consensus_payload: dict[str, Any]) -> None:
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE rooms
+            SET status = 'voting', candidates = %s
+            WHERE code = %s
+            """,
+            (Jsonb(consensus_payload), code),
+        )
+        conn.commit()
+
+
+def save_member_votes(code: str, anon_user_id: str, votes: dict[str, str]) -> None:
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE room_members
+            SET votes = %s
+            WHERE room_code = %s AND anon_user_id = %s
+            """,
+            (Jsonb(votes), code, anon_user_id),
+        )
+        conn.commit()
+
+
+def finalize_room_winner(code: str, winning_title_id: int) -> None:
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            UPDATE rooms
+            SET status = 'finished', winning_title_id = %s
+            WHERE code = %s
+            """,
+            (winning_title_id, code),
+        )
+        conn.commit()

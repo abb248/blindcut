@@ -2,6 +2,8 @@ export type PlayMode = "quick" | "standard" | "deep";
 export type PromptType = "visual_quad" | "minigame" | "reflex_pair" | "fill_blank";
 export type WindowType = "core_match" | "blindspot" | "hidden_gem" | "counter_mood" | "group_pick";
 export type FeedbackVerdict = "hit" | "miss" | "already_watched_liked" | "already_watched_disliked";
+export type VoteChoice = "up" | "down" | "super_veto";
+export type RoomStatus = "lobby" | "playing" | "voting" | "finished";
 
 export interface HealthResponse {
   status: string;
@@ -239,4 +241,141 @@ export async function refineSession(
     posterior_axes: Record<string, AxisPosteriorView>;
     recommendations: RecommendationItem[];
   };
+}
+
+// ===================== PHASE 2: FRIEND ROOMS =====================
+
+export interface RoomMemberView {
+  anon_user_id: string;
+  display_name: string;
+  submitted: boolean;
+  voted: boolean;
+}
+
+export interface RoomCandidate {
+  title_id: number;
+  tmdb_id: number;
+  media_type: "movie" | "tv";
+  title: string;
+  release_year: number | null;
+  runtime_minutes: number | null;
+  genres: string[];
+  poster_path: string | null;
+  poster_palette: { dominant_hex?: string[] };
+  watch_providers_tr: { id: number; name: string; logo_path: string | null }[];
+  vote_average: number;
+  group_match_percent: number;
+  least_misery_percent: number;
+  nash_welfare_percent: number;
+  is_pareto_optimal: boolean;
+  member_scores: Record<string, number>;
+}
+
+export interface CompatibilityPair {
+  member_a: string;
+  member_b: string;
+  compatibility_percent: number;
+}
+
+export interface VibeMap2DData {
+  members: { anon_user_id: string; display_name: string; x: number; y: number }[];
+  candidates: { title_id: number; title: string; x: number; y: number; group_match_percent: number }[];
+}
+
+export interface RoomState {
+  code: string;
+  host_anon_id: string;
+  mode: PlayMode;
+  status: RoomStatus;
+  winning_title_id: number | null;
+  members: RoomMemberView[];
+  prompts: PromptItem[];
+  candidates: RoomCandidate[];
+  compatibility: {
+    pairs: CompatibilityPair[];
+    most_aligned: CompatibilityPair | null;
+    most_opposite: CompatibilityPair | null;
+  } | null;
+  vibe_map_2d: VibeMap2DData | null;
+  vote_tally: Record<
+    string,
+    { up: number; down: number; vetoed: boolean; net: number; group_match_percent: number }
+  >;
+}
+
+export async function createRoom(
+  payload: { host_anon_id: string; display_name: string; mode: PlayMode },
+  fetchImpl: typeof fetch = fetch
+): Promise<RoomState> {
+  const res = await fetchImpl(`${getApiBaseUrl()}/api/rooms`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Create room failed (${res.status})`);
+  return (await res.json()) as RoomState;
+}
+
+export async function joinRoom(
+  code: string,
+  payload: { anon_user_id: string; display_name: string },
+  fetchImpl: typeof fetch = fetch
+): Promise<RoomState> {
+  const res = await fetchImpl(`${getApiBaseUrl()}/api/rooms/${encodeURIComponent(code)}/join`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Join room failed (${res.status})`);
+  return (await res.json()) as RoomState;
+}
+
+export async function getRoom(code: string, fetchImpl: typeof fetch = fetch): Promise<RoomState> {
+  const res = await fetchImpl(`${getApiBaseUrl()}/api/rooms/${encodeURIComponent(code)}`, {
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`Room not found (${res.status})`);
+  return (await res.json()) as RoomState;
+}
+
+export async function startRoom(
+  code: string,
+  hostAnonId: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<RoomState> {
+  const res = await fetchImpl(`${getApiBaseUrl()}/api/rooms/${encodeURIComponent(code)}/start`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ host_anon_id: hostAnonId }),
+  });
+  if (!res.ok) throw new Error(`Start room failed (${res.status})`);
+  return (await res.json()) as RoomState;
+}
+
+export async function submitRoomSignals(
+  code: string,
+  payload: { anon_user_id: string; local_hour: number; signals: SignalItem[] },
+  fetchImpl: typeof fetch = fetch
+): Promise<RoomState> {
+  const res = await fetchImpl(`${getApiBaseUrl()}/api/rooms/${encodeURIComponent(code)}/submit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Submit room signals failed (${res.status})`);
+  return (await res.json()) as RoomState;
+}
+
+export async function voteRoom(
+  code: string,
+  payload: { anon_user_id: string; votes: Record<string, VoteChoice> },
+  fetchImpl: typeof fetch = fetch
+): Promise<RoomState> {
+  const res = await fetchImpl(`${getApiBaseUrl()}/api/rooms/${encodeURIComponent(code)}/vote`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Vote failed (${res.status})`);
+  return (await res.json()) as RoomState;
 }
