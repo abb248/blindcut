@@ -12,4 +12,21 @@ Instead of asking *"What genre do you like?"* and trapping you in your past watc
 
 ## Setup (Local)
 1. Copy `backend/.env.example` → `backend/.env` and `frontend/.env.example` → `frontend/.env.local`.
-2. Apply database schema: `psql "$DATABASE_URL" -f supabase/migrations/001_init.sql`.
+2. Apply database schema:
+   ```bash
+   psql "$DATABASE_URL" -f supabase/migrations/001_init.sql
+   ```
+3. Run the backend (FastAPI on `http://localhost:8000`):
+   ```bash
+   cd backend && uv sync && uv run uvicorn app.main:app --reload
+   ```
+4. Run the frontend (Next.js on `http://localhost:3000`):
+   ```bash
+   cd frontend && pnpm install && pnpm dev
+   ```
+
+## Tests
+```bash
+cd backend && uv run pytest -v
+cd frontend && pnpm test
+```
