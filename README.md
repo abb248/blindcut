@@ -16,11 +16,15 @@ Instead of asking *"What genre do you like?"* and trapping you in your past watc
    ```bash
    psql "$DATABASE_URL" -f supabase/migrations/001_init.sql
    ```
-3. Run the backend (FastAPI on `http://localhost:8000`):
+3. Populate the catalog (TMDB → poster color photometry → 384D multilingual embeddings → Supabase `pgvector`):
    ```bash
-   cd backend && uv sync && uv run uvicorn app.main:app --reload
+   cd backend && uv sync && uv run python -m pipeline.ingest --movies 240 --tv 80
    ```
-4. Run the frontend (Next.js on `http://localhost:3000`):
+4. Run the backend (FastAPI on `http://localhost:8000`):
+   ```bash
+   cd backend && uv run uvicorn app.main:app --reload
+   ```
+5. Run the frontend (Next.js on `http://localhost:3000`):
    ```bash
    cd frontend && pnpm install && pnpm dev
    ```

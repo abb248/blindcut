@@ -4,7 +4,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
-from app.db import fetch_categories, fetch_db_health
+from app.db import fetch_categories, fetch_db_health, fetch_sample_titles
 
 settings = get_settings()
 
@@ -46,3 +46,13 @@ def list_categories() -> dict[str, Any]:
         raise HTTPException(status_code=503, detail=f"Failed to load categories: {exc}") from exc
 
     return {"categories": categories}
+
+
+@app.get("/api/titles/sample")
+def sample_titles(limit: int = 8) -> dict[str, Any]:
+    try:
+        titles = fetch_sample_titles(limit=limit)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Failed to load titles: {exc}") from exc
+
+    return {"count": len(titles), "titles": titles}

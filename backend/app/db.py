@@ -46,3 +46,21 @@ def fetch_categories() -> list[dict[str, Any]]:
             """
         )
         return list(cur.fetchall())
+
+
+def fetch_sample_titles(limit: int = 8) -> list[dict[str, Any]]:
+    safe_limit = max(1, min(limit, 50))
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, tmdb_id, media_type, title, release_year, runtime_minutes,
+                   genres, poster_path, poster_palette, watch_providers_tr,
+                   popularity, vote_average, vote_count, vibe_axes
+            FROM titles
+            WHERE embedding IS NOT NULL
+            ORDER BY popularity DESC
+            LIMIT %s
+            """,
+            (safe_limit,),
+        )
+        return list(cur.fetchall())

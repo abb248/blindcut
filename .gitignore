@@ -21,6 +21,8 @@ node_modules/
 out/
 .turbo/
 coverage/
+*.tsbuildinfo
+next-env.d.ts
 
 # Data caches / OS
 data/cache/
