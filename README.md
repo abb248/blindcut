@@ -16,9 +16,11 @@ Instead of asking *"What genre do you like?"* and trapping you in your past watc
    ```bash
    psql "$DATABASE_URL" -f supabase/migrations/001_init.sql
    ```
-3. Populate the catalog (TMDB → poster color photometry → 384D multilingual embeddings → Supabase `pgvector`):
+3. Populate the catalog & prompt pool (TMDB → poster photometry → 384D embeddings + 56 interactive prompts):
    ```bash
-   cd backend && uv sync && uv run python -m pipeline.ingest --movies 240 --tv 80
+   cd backend && uv sync
+   uv run python -m pipeline.ingest --movies 240 --tv 80
+   uv run python -m pipeline.seed_prompts
    ```
 4. Run the backend (FastAPI on `http://localhost:8000`):
    ```bash

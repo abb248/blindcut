@@ -2,6 +2,7 @@ from typing import Any
 
 import psycopg
 from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 
 from app.config import get_settings
 
@@ -27,12 +28,16 @@ def fetch_db_health() -> dict[str, Any]:
         cur.execute("SELECT COUNT(*)::int AS cnt FROM titles")
         titles_count = cur.fetchone()["cnt"]
 
+        cur.execute("SELECT COUNT(*)::int AS cnt FROM prompts WHERE is_active = true")
+        prompts_count = cur.fetchone()["cnt"]
+
     return {
         "connected": True,
         "database": db_name,
         "pgvector": vec_row["extversion"] if vec_row else None,
         "categories_count": categories_count,
         "titles_count": titles_count,
+        "prompts_count": prompts_count,
     }
 
 
@@ -64,3 +69,48 @@ def fetch_sample_titles(limit: int = 8) -> list[dict[str, Any]]:
             (safe_limit,),
         )
         return list(cur.fetchall())
+
+
+def fetch_active_prompts() -> list[dict[str, Any]]:
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id::text AS id, slug, category_id, prompt_type, payload, weight
+            FROM prompts
+            WHERE is_active = true
+            ORDER BY created_at ASC
+            """
+        )
+        return list(cur.fetchall())
+
+
+def insert_session_signals(
+    *,
+    anon_user_id: str,
+    mode: str,
+    local_hour: int,
+    filters: dict[str, Any],
+    raw_signals: list[dict[str, Any]],
+    category_scores: dict[str, Any],
+) -> str:
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO sessions (
+                anon_user_id, mode, local_hour, filters, raw_signals, category_scores
+            )
+            VALUES (%s, %s, %s, %s, %s, %s)
+            RETURNING id::text AS id
+            """,
+            (
+                anon_user_id,
+                mode,
+                local_hour,
+                Jsonb(filters),
+                Jsonb(raw_signals),
+                Jsonb(category_scores),
+            ),
+        )
+        session_id = cur.fetchone()["id"]
+        conn.commit()
+    return session_id
