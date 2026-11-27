@@ -379,3 +379,20 @@ export async function voteRoom(
   if (!res.ok) throw new Error(`Vote failed (${res.status})`);
   return (await res.json()) as RoomState;
 }
+
+export interface CollectivePulse {
+  session_count: number;
+  dominant_axis: string;
+  dominant_pole: "positive" | "negative";
+  dominant_share_percent: number;
+  avg_latency_ms: number;
+  mood_phrase_tr: string;
+}
+
+export async function fetchCollectivePulse(
+  fetchImpl: typeof fetch = fetch
+): Promise<CollectivePulse> {
+  const res = await fetchImpl(`${getApiBaseUrl()}/api/pulse/today`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`Pulse failed (${res.status})`);
+  return (await res.json()) as CollectivePulse;
+}

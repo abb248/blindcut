@@ -1,5 +1,12 @@
 import Link from "next/link";
-import { fetchCategories, fetchHealth, type Category, type HealthResponse } from "@/lib/api";
+import {
+  fetchCategories,
+  fetchCollectivePulse,
+  fetchHealth,
+  type Category,
+  type CollectivePulse,
+  type HealthResponse,
+} from "@/lib/api";
 
 export const dynamic = "force-dynamic";
 
@@ -30,10 +37,15 @@ const MODES = [
 export default async function HomePage() {
   let health: HealthResponse | null = null;
   let categories: Category[] = [];
+  let pulse: CollectivePulse | null = null;
   let apiError: string | null = null;
 
   try {
-    [health, categories] = await Promise.all([fetchHealth(), fetchCategories()]);
+    [health, categories, pulse] = await Promise.all([
+      fetchHealth(),
+      fetchCategories(),
+      fetchCollectivePulse().catch(() => null),
+    ]);
   } catch (err) {
     apiError = err instanceof Error ? err.message : "Backend bağlantısı kurulamadı";
   }
@@ -71,6 +83,16 @@ export default async function HomePage() {
             Görsel dokular, gıcık sabır testleri, 2 saniyelik refleks ikilileri ve pasif karar
             süresi analiziyle filtre balonunu kır. Ne kadar vaktin olduğunu seç ve başla:
           </p>
+          {pulse && pulse.session_count > 0 && (
+            <div className="inline-flex flex-wrap items-center gap-2 rounded-full border border-amber-400/25 bg-amber-400/[0.06] px-4 py-1.5 text-xs text-amber-200/90">
+              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-amber-400" />
+              <span>
+                Kolektif Nabız ({pulse.session_count} tarama): Oyuncuların{" "}
+                <strong>%{pulse.dominant_share_percent}</strong>&apos;i şu an{" "}
+                <strong>{pulse.mood_phrase_tr}</strong> modunda.
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">

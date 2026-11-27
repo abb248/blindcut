@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { BlindTicketCard } from "@/components/results/BlindTicketCard";
 import { ShareCardModal } from "@/components/results/ShareCardModal";
 import {
   refineSession,
@@ -15,6 +16,7 @@ import { AXIS_LABELS_TR } from "@/lib/signals";
 
 interface Props {
   initialData: SessionSubmitResponse;
+  defaultBlindMode?: boolean;
   onReplay: () => void;
 }
 
@@ -49,9 +51,11 @@ const WINDOW_META: Record<
   },
 };
 
-export function ResultsView({ initialData, onReplay }: Props) {
+export function ResultsView({ initialData, defaultBlindMode = false, onReplay }: Props) {
   const [recs, setRecs] = useState<RecommendationItem[]>(initialData.recommendations);
   const [showCounter, setShowCounter] = useState(false);
+  const [blindMode, setBlindMode] = useState(defaultBlindMode);
+  const [tornIds, setTornIds] = useState<number[]>([]);
   const [showShareModal, setShowShareModal] = useState(false);
   const [excludedIds, setExcludedIds] = useState<number[]>([]);
   const [refining, setRefining] = useState(false);
@@ -124,19 +128,35 @@ export function ResultsView({ initialData, onReplay }: Props) {
               : "Cevapların kendi içinde yüksek tutarlılık gösterdi — Mahalanobis eşleşmesi sıkılaştırıldı."}
           </p>
 
-          {counterRec && (
+          <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              onClick={() => setShowCounter((s) => !s)}
+              onClick={() => {
+                setBlindMode((b) => !b);
+                setTornIds([]);
+              }}
               className={`rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition ${
-                showCounter
-                  ? "border-emerald-400 bg-emerald-400/20 text-emerald-100"
-                  : "border-white/15 bg-white/5 text-stone-200 hover:border-emerald-400/50"
+                blindMode
+                  ? "border-amber-400 bg-amber-400/20 text-amber-100"
+                  : "border-white/15 bg-white/5 text-stone-200 hover:border-amber-400/50"
               }`}
             >
-              {showCounter ? "← 3 Pencereye Dön" : "Beni Bu Moddan Çıkar (Zıt Terapi)"}
+              {blindMode ? "Kör Bilet: Açık ✂" : "Kör Bilet Modu"}
             </button>
-          )}
+            {counterRec && (
+              <button
+                type="button"
+                onClick={() => setShowCounter((s) => !s)}
+                className={`rounded-xl border px-3.5 py-1.5 text-xs font-semibold transition ${
+                  showCounter
+                    ? "border-emerald-400 bg-emerald-400/20 text-emerald-100"
+                    : "border-white/15 bg-white/5 text-stone-200 hover:border-emerald-400/50"
+                }`}
+              >
+                {showCounter ? "← 3 Pencereye Dön" : "Beni Bu Moddan Çıkar (Zıt Terapi)"}
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
@@ -144,6 +164,18 @@ export function ResultsView({ initialData, onReplay }: Props) {
       <section className={`grid grid-cols-1 gap-5 ${showCounter ? "" : "lg:grid-cols-3"}`}>
         {visibleRecs.map((item) => {
           const meta = WINDOW_META[item.window_type];
+          if (blindMode && !tornIds.includes(item.title.id)) {
+            return (
+              <BlindTicketCard
+                key={`${item.window_type}-${item.title.id}-blind`}
+                item={item}
+                badge={meta.badge}
+                accentClass={meta.accent}
+                onTearTicket={() => setTornIds((prev) => [...prev, item.title.id])}
+              />
+            );
+          }
+
           const posterUrl = item.title.poster_path
             ? `https://image.tmdb.org/t/p/w500${item.title.poster_path}`
             : null;

@@ -93,6 +93,7 @@ def fetch_candidate_titles(
     limit: int = 220,
     max_runtime: int | None = None,
     media_type: str | None = None,
+    provider_name: str | None = None,
 ) -> list[dict[str, Any]]:
     """Retrieve diverse pgvector candidates: nearest semantic + overlooked gems + counter poles."""
     q_vec = _vec_literal(mood_embedding)
@@ -108,6 +109,11 @@ def fetch_candidate_titles(
     if media_type in ("movie", "tv"):
         where_clauses.append("media_type = %s")
         params_extra.append(media_type)
+    if provider_name and provider_name.strip():
+        where_clauses.append(
+            "EXISTS (SELECT 1 FROM jsonb_array_elements(watch_providers_tr) AS wp WHERE lower(wp->>'name') LIKE %s)"
+        )
+        params_extra.append(f"%{provider_name.strip().lower()}%")
 
     where_sql = " AND ".join(where_clauses)
     near_limit = max(60, int(limit * 0.65))
@@ -155,7 +161,18 @@ def fetch_candidate_titles(
     )
     with get_connection() as conn, conn.cursor() as cur:
         cur.execute(sql, params)
-        return list(cur.fetchall())
+        rows = list(cur.fetchall())
+
+    # Graceful fallback: if strict TR platform/runtime filter yielded < 4 titles, relax provider filter
+    if len(rows) < 4 and provider_name:
+        return fetch_candidate_titles(
+            mood_embedding,
+            limit=limit,
+            max_runtime=max_runtime,
+            media_type=media_type,
+            provider_name=None,
+        )
+    return rows
 
 
 def insert_session_signals(
@@ -387,3 +404,95 @@ def finalize_room_winner(code: str, winning_title_id: int) -> None:
             (winning_title_id, code),
         )
         conn.commit()
+
+
+# ===================== PHASE 3: CALIBRATION & COLLECTIVE PULSE =====================
+
+
+def fetch_feedback_with_signals(limit: int = 500) -> list[dict[str, Any]]:
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT f.verdict, s.raw_signals
+            FROM feedback f
+            JOIN sessions s ON s.id = f.session_id
+            ORDER BY f.created_at DESC
+            LIMIT %s
+            """,
+            (limit,),
+        )
+        return list(cur.fetchall())
+
+
+def update_prompt_weights(weight_map: dict[str, float]) -> int:
+    if not weight_map:
+        return 0
+    rows = [{"slug": slug, "weight": float(w)} for slug, w in weight_map.items()]
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.executemany(
+            "UPDATE prompts SET weight = %(weight)s WHERE slug = %(slug)s",
+            rows,
+        )
+        conn.commit()
+    return len(rows)
+
+
+def fetch_collective_pulse(days: int = 7) -> dict[str, Any]:
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT category_scores, raw_signals
+            FROM sessions
+            WHERE created_at >= now() - (%s || ' days')::interval
+              AND category_scores <> '{}'::jsonb
+            ORDER BY created_at DESC
+            LIMIT 300
+            """,
+            (days,),
+        )
+        rows = list(cur.fetchall())
+
+    if not rows:
+        return {
+            "session_count": 0,
+            "dominant_axis": "atmosphere_light",
+            "dominant_pole": "negative",
+            "dominant_share_percent": 0,
+            "avg_latency_ms": 0,
+        }
+
+    axis_totals: dict[str, list[float]] = {}
+    latencies: list[int] = []
+    for r in rows:
+        scores = r.get("category_scores") or {}
+        for axis_id, payload in scores.items():
+            mean_val = payload.get("mean") if isinstance(payload, dict) else payload
+            if isinstance(mean_val, int | float):
+                axis_totals.setdefault(axis_id, []).append(float(mean_val))
+        for sig in r.get("raw_signals") or []:
+            if isinstance(sig, dict) and isinstance(sig.get("latency_ms"), int | float):
+                latencies.append(int(sig["latency_ms"]))
+
+    if not axis_totals:
+        return {
+            "session_count": len(rows),
+            "dominant_axis": "atmosphere_light",
+            "dominant_pole": "negative",
+            "dominant_share_percent": 50,
+            "avg_latency_ms": round(sum(latencies) / len(latencies)) if latencies else 0,
+        }
+
+    dom_axis = max(axis_totals, key=lambda a: abs(sum(axis_totals[a]) / len(axis_totals[a])))
+    vals = axis_totals[dom_axis]
+    avg_v = sum(vals) / len(vals)
+    pole = "positive" if avg_v >= 0 else "negative"
+    aligned = sum(1 for v in vals if (v >= 0 if pole == "positive" else v < 0))
+    share_pct = round((aligned / len(vals)) * 100)
+
+    return {
+        "session_count": len(rows),
+        "dominant_axis": dom_axis,
+        "dominant_pole": pole,
+        "dominant_share_percent": share_pct,
+        "avg_latency_ms": round(sum(latencies) / len(latencies)) if latencies else 0,
+    }

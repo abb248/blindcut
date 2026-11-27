@@ -12,7 +12,9 @@ from app.db import (
     fetch_active_prompts,
     fetch_candidate_titles,
     fetch_categories,
+    fetch_collective_pulse,
     fetch_db_health,
+    fetch_feedback_with_signals,
     fetch_room_state,
     fetch_sample_titles,
     fetch_session_by_id,
@@ -23,6 +25,7 @@ from app.db import (
     save_member_mood,
     save_member_votes,
     save_room_consensus,
+    update_prompt_weights,
     update_room_status,
 )
 from app.engine import (
@@ -31,6 +34,7 @@ from app.engine import (
     infer_latent_mood,
     recommend_windows,
 )
+from app.engine.calibration import compute_calibrated_weights
 from app.engine.group import compute_group_consensus, resolve_room_votes
 from app.engine.recommender import _parse_embedding
 from app.schemas import (
@@ -118,12 +122,14 @@ def _run_recommendation_pipeline(
     mood = infer_latent_mood(raw_signals, local_hour=local_hour)
     max_runtime = filters.get("max_runtime")
     media_type = filters.get("media_type")
+    provider_name = filters.get("provider_name")
 
     candidates = fetch_candidate_titles(
         mood.mood_embedding,
         limit=220,
         max_runtime=int(max_runtime) if max_runtime else None,
         media_type=str(media_type) if media_type else None,
+        provider_name=str(provider_name) if provider_name else None,
     )
     recs = recommend_windows(candidates, mood, exclude_title_ids=exclude_title_ids)
     for rec in recs:
@@ -393,3 +399,50 @@ def vote_room(code: str, req: VoteRoomRequest) -> dict[str, Any]:
         refreshed = fetch_room_state(clean_code)
 
     return _serialize_room_response(refreshed)
+
+
+# ===================== PHASE 3: COLLECTIVE PULSE & CALIBRATION =====================
+
+PULSE_PHRASES_TR: dict[str, tuple[str, str]] = {
+    "patience_pacing": ("hızlı ve kinetik tempo", "yavaş açılan derin kurgu"),
+    "tension_risk": ("yüksek gerilim ve adrenalin", "dingin ve güvenli atmosfer"),
+    "atmosphere_light": ("aydınlık ve sıcak tonlar", "karanlık noir atmosfer"),
+    "emotional_depth": ("derin duygusal katarsis", "hafif ve zeki mizah"),
+    "cognitive_mystery": ("gizem ve zihinsel labirent", "akıcı yalın hikâye"),
+    "order_chaos": ("sürreal kaos ve absürtlük", "simetrik ve düzenli estetik"),
+    "escapism_realism": ("başka bir evrene kaçış", "gerçekçi insan hikâyeleri"),
+    "social_warmth": ("sıcak ekip enerjisi", "yalnız gece gözlemi"),
+}
+
+
+@app.get("/api/pulse/today")
+def collective_pulse() -> dict[str, Any]:
+    try:
+        stats = fetch_collective_pulse(days=7)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Failed to compute pulse: {exc}") from exc
+
+    pos_tr, neg_tr = PULSE_PHRASES_TR.get(
+        stats["dominant_axis"], ("keşif modu", "gece dinginliği")
+    )
+    mood_phrase = pos_tr if stats["dominant_pole"] == "positive" else neg_tr
+    return {
+        **stats,
+        "mood_phrase_tr": mood_phrase,
+    }
+
+
+@app.post("/api/calibration/run")
+def run_weight_calibration() -> dict[str, Any]:
+    try:
+        rows = fetch_feedback_with_signals(limit=500)
+        calibrated = compute_calibrated_weights(rows)
+        updated = update_prompt_weights({slug: v["weight"] for slug, v in calibrated.items()})
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Calibration failed: {exc}") from exc
+
+    return {
+        "feedback_analyzed": len(rows),
+        "prompts_updated": updated,
+        "details": calibrated,
+    }

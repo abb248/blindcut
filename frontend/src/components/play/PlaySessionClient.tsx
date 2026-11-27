@@ -37,6 +37,12 @@ export function PlaySessionClient({ mode }: Props) {
   const [error, setError] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<SessionSubmitResponse | null>(null);
 
+  // Practical reality filters (optional, zero friction)
+  const [maxRuntime, setMaxRuntime] = useState<number | null>(null);
+  const [mediaType, setMediaType] = useState<"all" | "movie" | "tv">("all");
+  const [providerName, setProviderName] = useState<string>("");
+  const [blindMode, setBlindMode] = useState(false);
+
   const cardStartRef = useRef<number>(0);
 
   const startFreshRun = useCallback(async () => {
@@ -89,11 +95,16 @@ export function PlaySessionClient({ mode }: Props) {
       setSubmitting(true);
       try {
         rememberSeenSlugs(deck.map((p) => p.slug));
+        const activeFilters: Record<string, unknown> = {};
+        if (maxRuntime) activeFilters.max_runtime = maxRuntime;
+        if (mediaType !== "all") activeFilters.media_type = mediaType;
+        if (providerName) activeFilters.provider_name = providerName;
+
         const res = await submitSession({
           anon_user_id: getOrCreateAnonUserId(),
           mode,
           local_hour: new Date().getHours(),
-          filters: {},
+          filters: activeFilters,
           signals: nextSignals,
         });
         setReceipt(res);
@@ -103,7 +114,7 @@ export function PlaySessionClient({ mode }: Props) {
         setSubmitting(false);
       }
     },
-    [deck, mode, signals, stepIndex]
+    [deck, maxRuntime, mediaType, mode, providerName, signals, stepIndex]
   );
 
   const currentPrompt = deck[stepIndex];
@@ -168,7 +179,58 @@ export function PlaySessionClient({ mode }: Props) {
         )}
 
         {!loading && !submitting && !error && !receipt && currentPrompt && (
-          <div key={currentPrompt.id} className="w-full">
+          <div key={currentPrompt.id} className="w-full space-y-6">
+            {stepIndex === 0 && (
+              <details className="rounded-2xl border border-white/10 bg-black/35 px-4 py-2.5 text-xs">
+                <summary className="cursor-pointer font-medium text-stone-400 hover:text-amber-300">
+                  Pratik Filtreler &amp; Kör Bilet (Opsiyonel)
+                </summary>
+                <div className="mt-3 flex flex-wrap items-center gap-2 pt-2 border-t border-white/10">
+                  <select
+                    aria-label="Süre filtresi"
+                    value={maxRuntime ?? ""}
+                    onChange={(e) => setMaxRuntime(e.target.value ? Number(e.target.value) : null)}
+                    className="rounded-lg border border-white/15 bg-black/60 px-2.5 py-1.5 text-xs text-stone-200"
+                  >
+                    <option value="">Süre: Hepsi</option>
+                    <option value="60">≤ 60 dk (Kısa / Dizi)</option>
+                    <option value="105">≤ 105 dk (Çerezlik)</option>
+                    <option value="135">≤ 135 dk (Standart)</option>
+                  </select>
+                  <select
+                    aria-label="Tür filtresi"
+                    value={mediaType}
+                    onChange={(e) => setMediaType(e.target.value as "all" | "movie" | "tv")}
+                    className="rounded-lg border border-white/15 bg-black/60 px-2.5 py-1.5 text-xs text-stone-200"
+                  >
+                    <option value="all">Film &amp; Dizi</option>
+                    <option value="movie">Sadece Film</option>
+                    <option value="tv">Sadece Dizi</option>
+                  </select>
+                  <select
+                    aria-label="TR Platform filtresi"
+                    value={providerName}
+                    onChange={(e) => setProviderName(e.target.value)}
+                    className="rounded-lg border border-white/15 bg-black/60 px-2.5 py-1.5 text-xs text-stone-200"
+                  >
+                    <option value="">TR Platform: Hepsi</option>
+                    <option value="Netflix">Netflix</option>
+                    <option value="Amazon Prime">Amazon Prime Video</option>
+                    <option value="Disney">Disney+</option>
+                    <option value="MUBI">MUBI</option>
+                  </select>
+                  <label className="flex cursor-pointer items-center gap-1.5 pl-1 text-amber-200">
+                    <input
+                      type="checkbox"
+                      checked={blindMode}
+                      onChange={(e) => setBlindMode(e.target.checked)}
+                      className="accent-amber-400"
+                    />
+                    Kör Bilet Modu ✂
+                  </label>
+                </div>
+              </details>
+            )}
             {currentPrompt.prompt_type === "visual_quad" && (
               <VisualQuadCard
                 prompt={String(currentPrompt.payload.prompt ?? "")}
@@ -234,7 +296,13 @@ export function PlaySessionClient({ mode }: Props) {
           </div>
         )}
 
-        {receipt && <ResultsView initialData={receipt} onReplay={() => void startFreshRun()} />}
+        {receipt && (
+          <ResultsView
+            initialData={receipt}
+            defaultBlindMode={blindMode}
+            onReplay={() => void startFreshRun()}
+          />
+        )}
       </main>
 
       <footer className="mx-auto flex w-full max-w-3xl justify-between text-[11px] text-stone-500">
