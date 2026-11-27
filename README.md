@@ -1,0 +1,15 @@
+# 🎬 Blindcut
+
+**Subconscious, game-like movie & TV discovery engine** — solo or with a group of friends who cannot agree on what to watch.
+
+Instead of asking *"What genre do you like?"* and trapping you in your past watch history, Blindcut reads **implicit behavioral signals** (visual texture choices, 3-second micro-games, rapid reflex pairs, open-ended semantic anchors, decision latency, and time of day) to uncover what your mood actually craves right now.
+
+## Architecture Overview
+- **Frontend:** Next.js (App Router), TypeScript, TailwindCSS, Vitest
+- **Backend & Engine:** Python 3.12, FastAPI, NumPy, `sentence-transformers`, Pillow, Pytest
+- **Database & Realtime:** Supabase (PostgreSQL 17 + `pgvector` HNSW + Realtime rooms)
+- **Catalog Source:** TMDB API (offline multimodal enrichment + watch providers)
+
+## Setup (Local)
+1. Copy `backend/.env.example` → `backend/.env` and `frontend/.env.example` → `frontend/.env.local`.
+2. Apply database schema: `psql "$DATABASE_URL" -f supabase/migrations/001_init.sql`.

@@ -1,0 +1,29 @@
+# Secrets & Environment
+.env
+.env.*
+!.env.example
+
+# Local planning notes (never push to GitHub)
+PROJECT_BLUEPRINT.md
+ROADMAP.md
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+.turbo/
+coverage/
+
+# Data caches / OS
+data/cache/
+*.npy
+.DS_Store
+Thumbs.db
