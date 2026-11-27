@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { ShareCardModal } from "@/components/results/ShareCardModal";
 import {
   refineSession,
   sendFeedback,
@@ -51,6 +52,7 @@ const WINDOW_META: Record<
 export function ResultsView({ initialData, onReplay }: Props) {
   const [recs, setRecs] = useState<RecommendationItem[]>(initialData.recommendations);
   const [showCounter, setShowCounter] = useState(false);
+  const [showShareModal, setShowShareModal] = useState(false);
   const [excludedIds, setExcludedIds] = useState<number[]>([]);
   const [refining, setRefining] = useState(false);
   const [verdicts, setVerdicts] = useState<Record<number, FeedbackVerdict>>({});
@@ -347,8 +349,15 @@ export function ResultsView({ initialData, onReplay }: Props) {
       <div className="flex flex-wrap gap-3">
         <button
           type="button"
-          onClick={onReplay}
+          onClick={() => setShowShareModal(true)}
           className="rounded-xl bg-amber-400 px-5 py-2.5 text-sm font-semibold text-stone-950 transition hover:bg-amber-300"
+        >
+          Ruh Hali Kartını Paylaş (PNG)
+        </button>
+        <button
+          type="button"
+          onClick={onReplay}
+          className="rounded-xl border border-amber-400/40 bg-amber-400/10 px-5 py-2.5 text-sm font-semibold text-amber-200 transition hover:bg-amber-400/20"
         >
           Yeni Sorularla Tekrar Tara
         </button>
@@ -359,6 +368,13 @@ export function ResultsView({ initialData, onReplay }: Props) {
           Ana Sayfaya Dön
         </Link>
       </div>
+
+      {showShareModal && (
+        <ShareCardModal
+          data={{ ...initialData, recommendations: recs }}
+          onClose={() => setShowShareModal(false)}
+        />
+      )}
     </div>
   );
 }
