@@ -134,7 +134,7 @@ export default async function HomePage() {
 
       <footer className="flex items-center justify-between border-t border-white/10 pt-6 text-xs text-stone-500">
         <span>Next.js · FastAPI · Supabase pgvector</span>
-        <span>Basamak 4 — Interactive Signal Flow</span>
+        <span>Bayesian-Mahalanobis · IPS/MMR · Shapley XAI</span>
       </footer>
     </main>
   );

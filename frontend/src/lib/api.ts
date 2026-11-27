@@ -1,5 +1,7 @@
 export type PlayMode = "quick" | "standard" | "deep";
 export type PromptType = "visual_quad" | "minigame" | "reflex_pair" | "fill_blank";
+export type WindowType = "core_match" | "blindspot" | "hidden_gem" | "counter_mood" | "group_pick";
+export type FeedbackVerdict = "hit" | "miss" | "already_watched_liked" | "already_watched_disliked";
 
 export interface HealthResponse {
   status: string;
@@ -59,13 +61,78 @@ export interface SignalItem {
   free_text?: string | null;
 }
 
+export interface AxisPosteriorView {
+  mean: number;
+  variance: number;
+  precision: number;
+  entropy: number;
+  confidence: number;
+  conflict_variance: number;
+  conflict_detected: boolean;
+  observation_count: number;
+}
+
+export interface ArchetypeView {
+  name: string;
+  tagline: string;
+  mean_confidence: number;
+  total_entropy: number;
+  conflicted_axes: string[];
+}
+
+export interface XaiAttribution {
+  slug: string;
+  prompt_type: string;
+  axis_id: string;
+  phi: number;
+  signal_tr: string;
+}
+
+export interface RecommendationItem {
+  window_type: WindowType;
+  match_percent: number;
+  window_score: number;
+  metrics: {
+    mahalanobis_distance: number;
+    psych_similarity: number;
+    semantic_similarity: number;
+    ips_weight: number;
+  };
+  title: {
+    id: number;
+    tmdb_id: number;
+    media_type: "movie" | "tv";
+    title: string;
+    release_year: number | null;
+    runtime_minutes: number | null;
+    overview: string | null;
+    genres: string[];
+    poster_path: string | null;
+    poster_palette: {
+      dominant_hex?: string[];
+      lighting_cue?: string;
+    };
+    watch_providers_tr: { id: number; name: string; logo_path: string | null }[];
+    popularity: number;
+    vote_average: number;
+    vibe_axes: Record<string, number>;
+  };
+  xai: {
+    narrative_tr: string;
+    top_attributions: XaiAttribution[];
+    dominant_axis: string;
+  };
+}
+
 export interface SessionSubmitResponse {
   session_id: string;
   mode: PlayMode;
   signal_count: number;
   avg_latency_ms: number;
   total_changes: number;
-  provisional_axes: Record<string, number>;
+  archetype: ArchetypeView;
+  posterior_axes: Record<string, AxisPosteriorView>;
+  recommendations: RecommendationItem[];
 }
 
 export function getApiBaseUrl(): string {
@@ -126,4 +193,50 @@ export async function submitSession(
     throw new Error(`Session submit failed with status ${res.status}`);
   }
   return (await res.json()) as SessionSubmitResponse;
+}
+
+export async function sendFeedback(
+  payload: {
+    session_id: string;
+    title_id: number;
+    window_type: WindowType;
+    verdict: FeedbackVerdict;
+  },
+  fetchImpl: typeof fetch = fetch
+): Promise<{ id: number; saved: boolean }> {
+  const res = await fetchImpl(`${getApiBaseUrl()}/api/feedback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    throw new Error(`Feedback failed with status ${res.status}`);
+  }
+  return (await res.json()) as { id: number; saved: boolean };
+}
+
+export async function refineSession(
+  sessionId: string,
+  excludeTitleIds: number[],
+  fetchImpl: typeof fetch = fetch
+): Promise<{
+  session_id: string;
+  archetype: ArchetypeView;
+  posterior_axes: Record<string, AxisPosteriorView>;
+  recommendations: RecommendationItem[];
+}> {
+  const res = await fetchImpl(`${getApiBaseUrl()}/api/sessions/${sessionId}/refine`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ exclude_title_ids: excludeTitleIds }),
+  });
+  if (!res.ok) {
+    throw new Error(`Refine failed with status ${res.status}`);
+  }
+  return (await res.json()) as {
+    session_id: string;
+    archetype: ArchetypeView;
+    posterior_axes: Record<string, AxisPosteriorView>;
+    recommendations: RecommendationItem[];
+  };
 }

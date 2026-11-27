@@ -61,6 +61,7 @@ async def discover_diverse_ids(
                 "vote_count.gte": 65,
                 "vote_count.lte": 450,
                 "vote_average.gte": 7.1,
+                "without_genres": "10402,99",
             },
             0.35,
         ),

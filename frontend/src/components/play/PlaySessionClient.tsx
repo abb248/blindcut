@@ -7,6 +7,7 @@ import { FillBlankCard } from "@/components/play/FillBlankCard";
 import { MinigameRunner, type MinigameOutcome } from "@/components/play/MinigameRunner";
 import { ReflexPairCard } from "@/components/play/ReflexPairCard";
 import { VisualQuadCard } from "@/components/play/VisualQuadCard";
+import { ResultsView } from "@/components/results/ResultsView";
 import {
   composeSession,
   submitSession,
@@ -18,7 +19,6 @@ import {
   type VisualOption,
 } from "@/lib/api";
 import {
-  AXIS_LABELS_TR,
   getOrCreateAnonUserId,
   getSeenSlugs,
   rememberSeenSlugs,
@@ -137,7 +137,11 @@ export function PlaySessionClient({ mode }: Props) {
         )}
       </header>
 
-      <main className="mx-auto my-auto flex w-full max-w-2xl flex-col items-center justify-center py-10">
+      <main
+        className={`mx-auto my-auto flex w-full flex-col items-center justify-center py-10 ${
+          receipt ? "max-w-5xl" : "max-w-2xl"
+        }`}
+      >
         {loading && (
           <p className="animate-pulse text-sm tracking-widest text-stone-400 uppercase">
             Sinyaller hazırlanıyor...
@@ -230,68 +234,7 @@ export function PlaySessionClient({ mode }: Props) {
           </div>
         )}
 
-        {receipt && (
-          <div className="w-full space-y-6 rounded-3xl border border-white/15 bg-black/45 p-6 backdrop-blur-md sm:p-8">
-            <div className="space-y-1">
-              <span className="text-[11px] tracking-[0.25em] text-emerald-300 uppercase">
-                Sinyal Yakalandı · Supabase&apos;e Kaydedildi
-              </span>
-              <h2 className="text-2xl font-semibold text-stone-100">Bilinçaltı Sinyal Raporun</h2>
-              <p className="text-xs text-stone-400">
-                Oturum ID: <code className="text-stone-300">{receipt.session_id.slice(0, 8)}</code>{" "}
-                · {receipt.signal_count} etkileşim · Ort. karar süresi{" "}
-                <strong className="text-amber-300">{receipt.avg_latency_ms} ms</strong> · Tereddüt:{" "}
-                {receipt.total_changes}
-              </p>
-            </div>
-
-            <div className="space-y-3">
-              {Object.entries(AXIS_LABELS_TR).map(([axisId, meta]) => {
-                const val = receipt.provisional_axes[axisId] ?? 0;
-                const pct = Math.round(((val + 1) / 2) * 100);
-                return (
-                  <div key={axisId} className="space-y-1">
-                    <div className="flex justify-between text-xs">
-                      <span className="text-stone-300">{meta.label}</span>
-                      <span className="font-mono text-stone-400">
-                        {meta.low} · {val >= 0 ? `+${val.toFixed(2)}` : val.toFixed(2)} · {meta.high}
-                      </span>
-                    </div>
-                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
-                      <div
-                        className="h-full rounded-full bg-gradient-to-r from-sky-400 to-amber-400"
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="rounded-xl border border-amber-400/20 bg-amber-400/5 p-4 text-xs leading-relaxed text-amber-200/90">
-              <strong>Basamak 5 Hazır:</strong> Bu ham sinyaller, karar süreleri ve boşluk
-              doldurma cevabın bir sonraki adımda{" "}
-              <em>Bayesian-Mahalanobis + IPS/MMR + Shapley XAI</em> motoruna girip 3 pencereli
-              film/dizi önerisine dönüşecek.
-            </div>
-
-            <div className="flex flex-wrap gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => void startFreshRun()}
-                className="rounded-xl bg-amber-400 px-5 py-2.5 text-sm font-semibold text-stone-950 transition hover:bg-amber-300"
-              >
-                Yeni Sorularla Tekrar Dene
-              </button>
-              <Link
-                href="/"
-                className="rounded-xl border border-white/15 px-5 py-2.5 text-sm text-stone-200 hover:border-white/35"
-              >
-                Ana Sayfaya Dön
-              </Link>
-            </div>
-          </div>
-        )}
+        {receipt && <ResultsView initialData={receipt} onReplay={() => void startFreshRun()} />}
       </main>
 
       <footer className="mx-auto flex w-full max-w-3xl justify-between text-[11px] text-stone-500">

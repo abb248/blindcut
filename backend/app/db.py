@@ -84,6 +84,80 @@ def fetch_active_prompts() -> list[dict[str, Any]]:
         return list(cur.fetchall())
 
 
+def _vec_literal(vec: Any) -> str:
+    return "[" + ",".join(f"{float(x):.6f}" for x in vec) + "]"
+
+
+def fetch_candidate_titles(
+    mood_embedding: Any,
+    limit: int = 220,
+    max_runtime: int | None = None,
+    media_type: str | None = None,
+) -> list[dict[str, Any]]:
+    """Retrieve diverse pgvector candidates: nearest semantic + overlooked gems + counter poles."""
+    q_vec = _vec_literal(mood_embedding)
+    where_clauses = [
+        "embedding IS NOT NULL",
+        "NOT ('Music' = ANY(genres) AND 'Documentary' = ANY(genres))",
+    ]
+    params_extra: list[Any] = []
+
+    if max_runtime and max_runtime > 0:
+        where_clauses.append("(runtime_minutes IS NULL OR runtime_minutes <= %s)")
+        params_extra.append(int(max_runtime))
+    if media_type in ("movie", "tv"):
+        where_clauses.append("media_type = %s")
+        params_extra.append(media_type)
+
+    where_sql = " AND ".join(where_clauses)
+    near_limit = max(60, int(limit * 0.65))
+    gem_limit = max(30, int(limit * 0.20))
+    far_limit = max(20, int(limit * 0.15))
+
+    sql = f"""
+        (
+            SELECT id, tmdb_id, media_type, title, release_year, runtime_minutes, overview,
+                   genres, poster_path, poster_palette, watch_providers_tr,
+                   popularity, vote_average, vote_count, vibe_axes, embedding::text AS embedding
+            FROM titles
+            WHERE {where_sql}
+            ORDER BY embedding <=> %s::vector
+            LIMIT %s
+        )
+        UNION
+        (
+            SELECT id, tmdb_id, media_type, title, release_year, runtime_minutes, overview,
+                   genres, poster_path, poster_palette, watch_providers_tr,
+                   popularity, vote_average, vote_count, vibe_axes, embedding::text AS embedding
+            FROM titles
+            WHERE {where_sql} AND vote_average >= 6.8
+            ORDER BY popularity ASC, embedding <=> %s::vector
+            LIMIT %s
+        )
+        UNION
+        (
+            SELECT id, tmdb_id, media_type, title, release_year, runtime_minutes, overview,
+                   genres, poster_path, poster_palette, watch_providers_tr,
+                   popularity, vote_average, vote_count, vibe_axes, embedding::text AS embedding
+            FROM titles
+            WHERE {where_sql}
+            ORDER BY embedding <=> %s::vector DESC
+            LIMIT %s
+        )
+    """
+    params = (
+        params_extra
+        + [q_vec, near_limit]
+        + params_extra
+        + [q_vec, gem_limit]
+        + params_extra
+        + [q_vec, far_limit]
+    )
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(sql, params)
+        return list(cur.fetchall())
+
+
 def insert_session_signals(
     *,
     anon_user_id: str,
@@ -92,14 +166,18 @@ def insert_session_signals(
     filters: dict[str, Any],
     raw_signals: list[dict[str, Any]],
     category_scores: dict[str, Any],
+    mood_embedding: Any | None = None,
+    recommendations: list[dict[str, Any]] | None = None,
 ) -> str:
+    emb_lit = _vec_literal(mood_embedding) if mood_embedding is not None else None
     with get_connection() as conn, conn.cursor() as cur:
         cur.execute(
             """
             INSERT INTO sessions (
-                anon_user_id, mode, local_hour, filters, raw_signals, category_scores
+                anon_user_id, mode, local_hour, filters, raw_signals,
+                category_scores, mood_embedding, recommendations
             )
-            VALUES (%s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s::vector, %s)
             RETURNING id::text AS id
             """,
             (
@@ -109,8 +187,45 @@ def insert_session_signals(
                 Jsonb(filters),
                 Jsonb(raw_signals),
                 Jsonb(category_scores),
+                emb_lit,
+                Jsonb(recommendations or []),
             ),
         )
         session_id = cur.fetchone()["id"]
         conn.commit()
     return session_id
+
+
+def fetch_session_by_id(session_id: str) -> dict[str, Any] | None:
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id::text AS id, anon_user_id, mode, local_hour, filters,
+                   raw_signals, category_scores, recommendations
+            FROM sessions
+            WHERE id = %s::uuid
+            """,
+            (session_id,),
+        )
+        return cur.fetchone()
+
+
+def insert_feedback(
+    *,
+    session_id: str,
+    title_id: int,
+    window_type: str,
+    verdict: str,
+) -> int:
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            INSERT INTO feedback (session_id, title_id, window_type, verdict)
+            VALUES (%s::uuid, %s, %s, %s)
+            RETURNING id
+            """,
+            (session_id, title_id, window_type, verdict),
+        )
+        fb_id = int(cur.fetchone()["id"])
+        conn.commit()
+    return fb_id

@@ -8,6 +8,8 @@ from pydantic import BaseModel, Field
 
 PlayMode = Literal["quick", "standard", "deep"]
 PromptType = Literal["visual_quad", "minigame", "reflex_pair", "fill_blank"]
+WindowType = Literal["core_match", "blindspot", "hidden_gem", "counter_mood", "group_pick"]
+FeedbackVerdict = Literal["hit", "miss", "already_watched_liked", "already_watched_disliked"]
 
 
 class ComposeSessionRequest(BaseModel):
@@ -33,3 +35,14 @@ class SubmitSessionRequest(BaseModel):
     local_hour: int = Field(ge=0, le=23)
     filters: dict[str, Any] = Field(default_factory=dict)
     signals: list[SignalItem] = Field(min_length=1, max_length=30)
+
+
+class FeedbackRequest(BaseModel):
+    session_id: str = Field(min_length=8, max_length=80)
+    title_id: int = Field(ge=1)
+    window_type: WindowType
+    verdict: FeedbackVerdict
+
+
+class RefineSessionRequest(BaseModel):
+    exclude_title_ids: list[int] = Field(default_factory=list, max_length=100)

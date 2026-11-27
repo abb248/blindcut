@@ -1,14 +1,46 @@
 # 🎬 Blindcut
 
-**Subconscious, game-like movie & TV discovery engine** — solo or with a group of friends who cannot agree on what to watch.
+**Subconscious, game-like movie & TV discovery engine** — designed to break recommendation filter bubbles without asking *"What genre do you like?"*
 
-Instead of asking *"What genre do you like?"* and trapping you in your past watch history, Blindcut reads **implicit behavioral signals** (visual texture choices, 3-second micro-games, rapid reflex pairs, open-ended semantic anchors, decision latency, and time of day) to uncover what your mood actually craves right now.
+Blindcut captures **implicit behavioral telemetry** across four interactive modalities (tactile visual textures, micro-games including a frustration/patience test, 2.8-second gut reflex pairs, and surreal open-ended prompts), infers a **probabilistic latent mood distribution**, and surfaces three distinct strategic recommendations with exact game-theoretic explanations.
+
+---
+
+## Mathematical Formulation
+
+### 1. Precision-Weighted Bayesian Mood Inference (Drift-Diffusion Latency + Shannon Entropy)
+Each session starts with a weak circadian Gaussian prior $\mathcal{N}(\boldsymbol{\mu}_0, \operatorname{diag}(\boldsymbol{\sigma}_0^2))$ over 8 psychometric-cinematic axes $\mathbf{z} \in [-1, 1]^8$. Each interaction $k$ yields observation $y_{k,j}$ whose observation noise scales with response latency $t_k$ and hesitation edits $c_k$:
+
+$$\sigma_k^2 = \sigma_{\text{base}}^2 \left(1 + \beta_t \max\!\left(0, \ln\frac{t_k}{t_{\text{ref}}}\right) + \beta_c c_k\right), \qquad \tau_k = \frac{w_k}{\sigma_k^2}$$
+
+Posterior mean, conflict-inflated variance (when multiple signals on the same axis contradict), and differential **Shannon entropy** are computed in closed form:
+
+$$\Lambda_j = \sigma_{0,j}^{-2} + \sum_{k \in \mathcal{O}_j} \tau_k, \qquad \mu_{\text{post},j} = \frac{\sigma_{0,j}^{-2}\mu_{0,j} + \sum_{k \in \mathcal{O}_j} \tau_k y_{k,j}}{\Lambda_j}$$
+
+$$\sigma_{\text{post},j}^2 = \Lambda_j^{-1} + \lambda_{\text{conflict}} s_j^2, \qquad H_j = \frac{1}{2}\ln\!\left(2\pi e\,\sigma_{\text{post},j}^2\right)$$
+
+### 2. Covariance-Aware Mahalanobis + 384D Spherical Cosine Fusion
+Each catalog title is enriched offline via TMDB metadata, Pillow poster photometry (dominant palette, Rec. 709 luminance, warmth), and multilingual 384D embeddings (`paraphrase-multilingual-MiniLM-L12-v2`). Fit combines **precision-weighted Mahalanobis distance** (tight on high-confidence axes, relaxed on uncertain/conflicted axes) with 384D cosine similarity:
+
+$$d_M(\mathbf{x}_i, \boldsymbol{\mu}_{\text{post}}) = \sqrt{\sum_{j=1}^{8} \frac{(x_{i,j} - \mu_{\text{post},j})^2}{\sigma_{\text{post},j}^2 + \epsilon}}, \qquad S_{\text{psych}}(i) = \exp\!\left(-\frac{d_M^2}{2\kappa}\right)$$
+
+### 3. Popularity Debiasing (IPS) & 3-Window Diversity (MMR)
+- **Core Match:** Maximizes fused Mahalanobis-cosine relevance.
+- **Blindspot (Wildcard):** Maximizes latent psychometric fit while rewarding cross-genre surprise (`1 - Jaccard(genres)`) and MMR diversity.
+- **Hidden Gem:** Applies **Inverse Propensity Scoring** $\left(\frac{1}{\ln(e + \text{pop}_i)}\right)^{\gamma}$ with MMR redundancy penalty to surface overlooked high-fit titles.
+- **Counter-Mood:** Softly reflects emotional/tension/light axes for cathartic escape.
+
+### 4. Shapley-Style Additive Signal Attribution (XAI)
+Every recommendation computes each user interaction $k$'s exact precision-weighted marginal contribution $\phi_k(i)$ to final alignment:
+
+$$\phi_k(i) = \sum_{j} \frac{\tau_k}{\Lambda_j}\, y_{k,j}\, x_{i,j}$$
+
+---
 
 ## Architecture Overview
-- **Frontend:** Next.js (App Router), TypeScript, TailwindCSS, Vitest
-- **Backend & Engine:** Python 3.12, FastAPI, NumPy, `sentence-transformers`, Pillow, Pytest
-- **Database & Realtime:** Supabase (PostgreSQL 17 + `pgvector` HNSW + Realtime rooms)
-- **Catalog Source:** TMDB API (offline multimodal enrichment + watch providers)
+- **Frontend:** Next.js 15 (App Router), TypeScript, TailwindCSS v4, Vitest
+- **Backend & Engine:** Python 3.12, FastAPI, NumPy, FastEmbed (ONNX 384D), Pillow, Pytest
+- **Database & Vector Search:** Supabase PostgreSQL 17 + `pgvector` HNSW
 
 ## Setup (Local)
 1. Copy `backend/.env.example` → `backend/.env` and `frontend/.env.example` → `frontend/.env.local`.
@@ -33,6 +65,6 @@ Instead of asking *"What genre do you like?"* and trapping you in your past watc
 
 ## Tests
 ```bash
-cd backend && uv run pytest -v
-cd frontend && pnpm test
+cd backend && uv run ruff check . && uv run pytest -v
+cd frontend && pnpm lint && pnpm test && pnpm build
 ```
