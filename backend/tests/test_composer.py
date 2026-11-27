@@ -4,6 +4,7 @@ from fastapi.testclient import TestClient
 from app import main
 from app.composer import MODE_RECIPES, compose_prompt_deck
 from app.engine.bayesian import AXIS_ORDER, infer_latent_mood
+from app.engine.recommender import build_catalog_matrix
 from pipeline.seed_prompts import SEED_PROMPTS
 
 client = TestClient(main.app)
@@ -13,46 +14,49 @@ def _fake_db_prompts():
     return [{**p, "id": f"uuid-{i}", "weight": 1.0} for i, p in enumerate(SEED_PROMPTS)]
 
 
-def _fake_candidates(mood_embedding, **kwargs):
-    emb = mood_embedding.tolist()
-    return [
-        {
-            "id": 10,
-            "tmdb_id": 550,
-            "media_type": "movie",
-            "title": "Fight Club",
-            "release_year": 1999,
-            "runtime_minutes": 139,
-            "overview": "Insomniac noir chaos",
-            "genres": ["Drama", "Thriller"],
-            "poster_path": "/pB8BM7pdSp6B6Ih7QZ4DrQ3PmJK.jpg",
-            "poster_palette": {"dominant_hex": ["#111111", "#aa2233"]},
-            "watch_providers_tr": [{"id": 8, "name": "Netflix", "logo_path": None}],
-            "popularity": 120.0,
-            "vote_average": 8.4,
-            "vote_count": 26000,
-            "vibe_axes": {"atmosphere_light": -0.8, "tension_risk": 0.7},
-            "embedding": emb,
-        },
-        {
-            "id": 11,
-            "tmdb_id": 603,
-            "media_type": "movie",
-            "title": "Coherence",
-            "release_year": 2013,
-            "runtime_minutes": 89,
-            "overview": "Low-budget mind-bending sci-fi mystery",
-            "genres": ["Science Fiction", "Mystery"],
-            "poster_path": "/abc.jpg",
-            "poster_palette": {"dominant_hex": ["#0b132b", "#3a506b"]},
-            "watch_providers_tr": [],
-            "popularity": 18.0,
-            "vote_average": 7.3,
-            "vote_count": 2100,
-            "vibe_axes": {"atmosphere_light": -0.75, "tension_risk": 0.65},
-            "embedding": emb,
-        },
-    ]
+def _fake_catalog(**kwargs):
+    del kwargs
+    emb = (np.ones(384, dtype=np.float32) / np.sqrt(384)).tolist()
+    return build_catalog_matrix(
+        [
+            {
+                "id": 10,
+                "tmdb_id": 550,
+                "media_type": "movie",
+                "title": "Fight Club",
+                "release_year": 1999,
+                "runtime_minutes": 139,
+                "overview": "Insomniac noir chaos",
+                "genres": ["Drama", "Thriller"],
+                "poster_path": "/pB8BM7pdSp6B6Ih7QZ4DrQ3PmJK.jpg",
+                "poster_palette": {"dominant_hex": ["#111111", "#aa2233"]},
+                "watch_providers_tr": [{"id": 8, "name": "Netflix", "logo_path": None}],
+                "popularity": 120.0,
+                "vote_average": 8.4,
+                "vote_count": 26000,
+                "vibe_axes": {"atmosphere_light": -0.8, "tension_risk": 0.7},
+                "embedding": emb,
+            },
+            {
+                "id": 11,
+                "tmdb_id": 603,
+                "media_type": "movie",
+                "title": "Coherence",
+                "release_year": 2013,
+                "runtime_minutes": 89,
+                "overview": "Low-budget mind-bending sci-fi mystery",
+                "genres": ["Science Fiction", "Mystery"],
+                "poster_path": "/abc.jpg",
+                "poster_palette": {"dominant_hex": ["#0b132b", "#3a506b"]},
+                "watch_providers_tr": [],
+                "popularity": 18.0,
+                "vote_average": 7.3,
+                "vote_count": 2100,
+                "vibe_axes": {"atmosphere_light": -0.75, "tension_risk": 0.65},
+                "embedding": emb,
+            },
+        ]
+    )
 
 
 def test_seed_prompts_cover_all_8_categories_and_4_types():
@@ -96,7 +100,7 @@ def test_compose_submit_and_feedback_endpoints(monkeypatch):
     }
 
     monkeypatch.setattr(main, "fetch_active_prompts", _fake_db_prompts)
-    monkeypatch.setattr(main, "fetch_candidate_titles", _fake_candidates)
+    monkeypatch.setattr(main, "fetch_eligible_catalog_matrix", _fake_catalog)
     monkeypatch.setattr(main, "insert_session_signals", lambda **kwargs: "11111111-1111-1111-1111-111111111111")
     monkeypatch.setattr(main, "insert_feedback", lambda **kwargs: 99)
     monkeypatch.setattr(

@@ -1,7 +1,6 @@
 import secrets
 from typing import Any
 
-import numpy as np
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -10,10 +9,10 @@ from app.config import get_settings
 from app.db import (
     create_room_record,
     fetch_active_prompts,
-    fetch_candidate_titles,
     fetch_categories,
     fetch_collective_pulse,
     fetch_db_health,
+    fetch_eligible_catalog_matrix,
     fetch_feedback_with_signals,
     fetch_room_state,
     fetch_sample_titles,
@@ -30,13 +29,12 @@ from app.db import (
 )
 from app.engine import (
     build_archetype,
-    explain_recommendation,
+    explain_all_windows,
     infer_latent_mood,
     recommend_windows,
 )
 from app.engine.calibration import compute_calibrated_weights
 from app.engine.group import compute_group_consensus, resolve_room_votes
-from app.engine.recommender import _parse_embedding
 from app.schemas import (
     ComposeSessionRequest,
     CreateRoomRequest,
@@ -53,8 +51,8 @@ settings = get_settings()
 
 app = FastAPI(
     title="Blindcut API",
-    version="0.2.0",
-    description="Subconscious movie & TV discovery engine powered by Bayesian-Mahalanobis inference, IPS/MMR, and Shapley XAI.",
+    version="2.0.0",
+    description="Algorithm v2 subconscious cinema discovery engine: ABTT/Blom isotropic manifold, 4PL Expected-Fisher IRT, Strictly-PD Conditional DPP, CES/NSGA-II group consensus & Antithetic Shapley XAI.",
 )
 
 app.add_middleware(
@@ -124,16 +122,20 @@ def _run_recommendation_pipeline(
     media_type = filters.get("media_type")
     provider_name = filters.get("provider_name")
 
-    candidates = fetch_candidate_titles(
-        mood.mood_embedding,
-        limit=220,
+    catalog = fetch_eligible_catalog_matrix(
         max_runtime=int(max_runtime) if max_runtime else None,
         media_type=str(media_type) if media_type else None,
         provider_name=str(provider_name) if provider_name else None,
     )
-    recs = recommend_windows(candidates, mood, exclude_title_ids=exclude_title_ids)
+    recs, catalog_mat, contexts = recommend_windows(
+        catalog,
+        mood,
+        exclude_title_ids=exclude_title_ids,
+        return_context=True,
+    )
+    xai_map = explain_all_windows(recs, mood, catalog_mat, contexts)
     for rec in recs:
-        rec["xai"] = explain_recommendation(rec, mood)
+        rec["xai"] = xai_map.get(rec["window_type"], {})
 
     archetype = build_archetype(mood, local_hour=local_hour)
     return mood, archetype, recs
@@ -363,14 +365,9 @@ def submit_room_signals(code: str, req: SubmitRoomSignalsRequest) -> dict[str, A
     all_submitted = len(members) >= 1 and all(m.get("mood_embedding") is not None for m in members)
 
     if all_submitted:
-        # Compute centroid embedding strictly for pgvector candidate recall, then run
-        # exact Pareto + Rawlsian Least Misery + Nash Social Welfare over individual utilities.
-        member_embs = [_parse_embedding(m["mood_embedding"]) for m in members]
-        centroid = np.mean(np.vstack(member_embs), axis=0)
-        centroid /= max(float(np.linalg.norm(centroid)), 1e-8)
-
-        cand_pool = fetch_candidate_titles(centroid, limit=200)
-        consensus = compute_group_consensus(members, cand_pool, top_k=5)
+        # Exact full-catalog |G| x N Kalai-Smorodinsky + CES/Atkinson + NSGA-II + DPP
+        catalog = fetch_eligible_catalog_matrix()
+        consensus = compute_group_consensus(members, catalog, top_k=5)
         save_room_consensus(clean_code, consensus)
         refreshed = fetch_room_state(clean_code)
 

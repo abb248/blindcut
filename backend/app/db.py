@@ -1,3 +1,4 @@
+import time
 from typing import Any
 
 import psycopg
@@ -5,6 +6,15 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from app.config import get_settings
+
+_CATALOG_CACHE: dict[str, Any] = {"loaded_at": 0.0, "rows": None, "matrix": None}
+CATALOG_CACHE_TTL_SECONDS = 600.0
+
+
+def invalidate_catalog_cache() -> None:
+    _CATALOG_CACHE["loaded_at"] = 0.0
+    _CATALOG_CACHE["rows"] = None
+    _CATALOG_CACHE["matrix"] = None
 
 
 def get_connection() -> psycopg.Connection[dict[str, Any]]:
@@ -58,11 +68,11 @@ def fetch_sample_titles(limit: int = 8) -> list[dict[str, Any]]:
     with get_connection() as conn, conn.cursor() as cur:
         cur.execute(
             """
-            SELECT id, tmdb_id, media_type, title, release_year, runtime_minutes,
-                   genres, poster_path, poster_palette, watch_providers_tr,
-                   popularity, vote_average, vote_count, vibe_axes
+            SELECT id, tmdb_id, media_type, title, original_language, release_year, runtime_minutes,
+                   genres, poster_path, poster_palette, trailer_youtube_key, watch_providers_tr,
+                   popularity, vote_average, vote_count, r_lcb, vibe_axes
             FROM titles
-            WHERE embedding IS NOT NULL
+            WHERE embedding IS NOT NULL AND is_narrative_eligible = true
             ORDER BY popularity DESC
             LIMIT %s
             """,
@@ -88,6 +98,78 @@ def _vec_literal(vec: Any) -> str:
     return "[" + ",".join(f"{float(x):.6f}" for x in vec) + "]"
 
 
+def fetch_eligible_catalog_rows(force_refresh: bool = False) -> list[dict[str, Any]]:
+    """Tier-1 full-catalog in-memory cache (N <= 5,000, TTL 10 min) filtered to C_narrative."""
+    now = time.monotonic()
+    cached = _CATALOG_CACHE.get("rows")
+    if (
+        not force_refresh
+        and cached is not None
+        and (now - float(_CATALOG_CACHE.get("loaded_at", 0.0))) < CATALOG_CACHE_TTL_SECONDS
+    ):
+        return cached
+
+    with get_connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, tmdb_id, media_type, title, original_language, release_year, runtime_minutes,
+                   overview, genres, poster_path, poster_palette, trailer_youtube_key,
+                   watch_providers_tr, popularity, vote_average, vote_count,
+                   r_lcb, r15_perp, vibe_axes, embedding::text AS embedding
+            FROM titles
+            WHERE embedding IS NOT NULL AND is_narrative_eligible = true
+            ORDER BY id ASC
+            LIMIT 5000
+            """
+        )
+        rows = list(cur.fetchall())
+
+    _CATALOG_CACHE["rows"] = rows
+    _CATALOG_CACHE["matrix"] = None
+    _CATALOG_CACHE["loaded_at"] = now
+    return rows
+
+
+def fetch_eligible_catalog_matrix(
+    *,
+    max_runtime: int | None = None,
+    media_type: str | None = None,
+    provider_name: str | None = None,
+) -> Any:
+    """Return pre-built CatalogMatrix (unfiltered hot path cached in RAM, filtered slice <0.5 ms)."""
+    from app.engine.recommender import build_catalog_matrix
+
+    rows = fetch_eligible_catalog_rows()
+    has_filters = bool(
+        (max_runtime and max_runtime > 0)
+        or (media_type in ("movie", "tv"))
+        or (provider_name and provider_name.strip())
+    )
+    if not has_filters:
+        if _CATALOG_CACHE.get("matrix") is None:
+            _CATALOG_CACHE["matrix"] = build_catalog_matrix(rows)
+        return _CATALOG_CACHE["matrix"]
+
+    def _matches(r: dict[str, Any], use_provider: bool) -> bool:
+        if max_runtime and max_runtime > 0:
+            rt = r.get("runtime_minutes")
+            if rt is not None and int(rt) > int(max_runtime):
+                return False
+        if media_type in ("movie", "tv") and r.get("media_type") != media_type:
+            return False
+        if use_provider and provider_name and provider_name.strip():
+            needle = provider_name.strip().lower()
+            provs = r.get("watch_providers_tr") or []
+            if not any(needle in str(p.get("name", "")).lower() for p in provs if isinstance(p, dict)):
+                return False
+        return True
+
+    filtered = [r for r in rows if _matches(r, use_provider=True)]
+    if len(filtered) < 4 and provider_name:
+        filtered = [r for r in rows if _matches(r, use_provider=False)]
+    return build_catalog_matrix(filtered)
+
+
 def fetch_candidate_titles(
     mood_embedding: Any,
     limit: int = 220,
@@ -95,11 +177,11 @@ def fetch_candidate_titles(
     media_type: str | None = None,
     provider_name: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Retrieve diverse pgvector candidates: nearest semantic + overlooked gems + counter poles."""
+    """Tier-2 pgvector fallback (clean on-manifold queries, zero popularity-ASC or anti-cosine traps)."""
     q_vec = _vec_literal(mood_embedding)
     where_clauses = [
         "embedding IS NOT NULL",
-        "NOT ('Music' = ANY(genres) AND 'Documentary' = ANY(genres))",
+        "is_narrative_eligible = true",
     ]
     params_extra: list[Any] = []
 
@@ -116,15 +198,15 @@ def fetch_candidate_titles(
         params_extra.append(f"%{provider_name.strip().lower()}%")
 
     where_sql = " AND ".join(where_clauses)
-    near_limit = max(60, int(limit * 0.65))
-    gem_limit = max(30, int(limit * 0.20))
-    far_limit = max(20, int(limit * 0.15))
+    near_limit = max(60, int(limit * 0.70))
+    gem_limit = max(30, int(limit * 0.30))
 
     sql = f"""
         (
-            SELECT id, tmdb_id, media_type, title, release_year, runtime_minutes, overview,
-                   genres, poster_path, poster_palette, watch_providers_tr,
-                   popularity, vote_average, vote_count, vibe_axes, embedding::text AS embedding
+            SELECT id, tmdb_id, media_type, title, original_language, release_year, runtime_minutes,
+                   overview, genres, poster_path, poster_palette, trailer_youtube_key,
+                   watch_providers_tr, popularity, vote_average, vote_count,
+                   r_lcb, r15_perp, vibe_axes, embedding::text AS embedding
             FROM titles
             WHERE {where_sql}
             ORDER BY embedding <=> %s::vector
@@ -132,38 +214,21 @@ def fetch_candidate_titles(
         )
         UNION
         (
-            SELECT id, tmdb_id, media_type, title, release_year, runtime_minutes, overview,
-                   genres, poster_path, poster_palette, watch_providers_tr,
-                   popularity, vote_average, vote_count, vibe_axes, embedding::text AS embedding
+            SELECT id, tmdb_id, media_type, title, original_language, release_year, runtime_minutes,
+                   overview, genres, poster_path, poster_palette, trailer_youtube_key,
+                   watch_providers_tr, popularity, vote_average, vote_count,
+                   r_lcb, r15_perp, vibe_axes, embedding::text AS embedding
             FROM titles
-            WHERE {where_sql} AND vote_average >= 6.8
-            ORDER BY popularity ASC, embedding <=> %s::vector
-            LIMIT %s
-        )
-        UNION
-        (
-            SELECT id, tmdb_id, media_type, title, release_year, runtime_minutes, overview,
-                   genres, poster_path, poster_palette, watch_providers_tr,
-                   popularity, vote_average, vote_count, vibe_axes, embedding::text AS embedding
-            FROM titles
-            WHERE {where_sql}
-            ORDER BY embedding <=> %s::vector DESC
+            WHERE {where_sql} AND vote_count BETWEEN 150 AND 3500 AND COALESCE(r_lcb, vote_average) >= 7.0
+            ORDER BY embedding <=> %s::vector
             LIMIT %s
         )
     """
-    params = (
-        params_extra
-        + [q_vec, near_limit]
-        + params_extra
-        + [q_vec, gem_limit]
-        + params_extra
-        + [q_vec, far_limit]
-    )
+    params = params_extra + [q_vec, near_limit] + params_extra + [q_vec, gem_limit]
     with get_connection() as conn, conn.cursor() as cur:
         cur.execute(sql, params)
         rows = list(cur.fetchall())
 
-    # Graceful fallback: if strict TR platform/runtime filter yielded < 4 titles, relax provider filter
     if len(rows) < 4 and provider_name:
         return fetch_candidate_titles(
             mood_embedding,

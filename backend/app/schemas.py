@@ -26,7 +26,7 @@ class SignalItem(BaseModel):
     change_count: int = Field(default=0, ge=0, le=100)
     axis_delta: dict[str, float] = Field(default_factory=dict)
     raw_choice: dict[str, Any] = Field(default_factory=dict)
-    free_text: str | None = Field(default=None, max_length=200)
+    free_text: str | None = Field(default=None, max_length=600)
 
 
 class SubmitSessionRequest(BaseModel):

@@ -43,8 +43,10 @@ def test_build_title_document_includes_multimodal_cues():
     )
     assert "Blade Runner 2049" in doc
     assert "dystopia" in doc
-    assert "dark noir shadowy" in doc
-    assert "164 minutes" in doc
+    assert "Science Fiction" in doc
+    # v2 strips poster/runtime boilerplate from text document to prevent double-counting
+    assert "Visual mood:" not in doc
+    assert "Runtime:" not in doc
 
 
 def test_compute_vibe_axes_bounds_and_photometric_blend():

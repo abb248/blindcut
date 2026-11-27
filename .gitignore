@@ -6,6 +6,8 @@
 # Local planning notes (never push to GitHub)
 PROJECT_BLUEPRINT.md
 ROADMAP.md
+PLAYTEST_FEEDBACK.md
+ALGORITHM_V2_SPEC.md
 
 # Python
 .venv/

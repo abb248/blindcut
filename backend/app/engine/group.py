@@ -1,19 +1,11 @@
-"""Group Recommender Engine: Pareto Frontier, Rawlsian Least Misery + Nash Social Welfare,
-2D SVD/PCA Latent Vibe Projection, Pairwise Compatibility, and Secret Veto Resolution.
+"""Module 5.4: Game-Theoretic Group Consensus Engine (Algorithm v2).
 
-Mathematical Formulation
-------------------------
-Given group G and candidate catalog M, individual utility s_u(m) in (0, 1] combines
-precision-weighted Mahalanobis psychometric similarity and 384D spherical cosine similarity.
-
-1. Pareto Frontier P(M):
-   m' is dominated iff exists m in M: (forall u in G, s_u(m) >= s_u(m')) and (exists v, s_v(m) > s_v(m')).
-
-2. Hybrid Rawlsian Maximin (Least Misery) + Nash Social Welfare:
-   U_group(m) = alpha * min_{u in G} s_u(m) + (1 - alpha) * (prod_{u in G} max(eps, s_u(m)))^(1/|G|)
-
-3. 2D Latent Vibe Map via Exact Centered SVD:
-   X_c = U * Sigma * V^T  -->  2D coords = (U[:, :2] * Sigma[:2]), normalized to [-1, 1]^2.
+Implements ALGORITHM_V2_SPEC §5.4:
+1. Exact full-catalog |G| x N utility matrix (zero polarized-centroid recall blindness).
+2. Outlier- & Noise-Proof [P10, P95] Kalai-Smorodinsky normalization + Information-Gain
+   weighted CES / Atkinson Social Welfare (rho = -1.5).
+3. NSGA-II non-dominated fronts + Strictly-PD Conditional DPP Top-5 slate.
+4. Budgeted Secret Ballot (max 1 super_veto per member) & Member-Anchored 2D SVD Map.
 """
 
 from __future__ import annotations
@@ -23,34 +15,47 @@ from typing import Any
 
 import numpy as np
 
-from app.engine.bayesian import AXIS_ORDER
+from app.engine.bayesian import AXIS_ORDER, build_correlated_prior
 from app.engine.recommender import (
-    _parse_embedding,
-    _quality_prior,
-    _title_axis_vector,
-    mahalanobis_similarity,
+    CatalogMatrix,
+    build_catalog_matrix,
+    compute_core_utility_single,
+    dpp_marginal_gain,
 )
+from pipeline.embedder import load_v2_artifacts
+
+CES_RHO = -1.5
+GROUP_DPP_BETA = 0.18
 
 
-def _member_arrays(member: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _member_profile(member: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, float]:
+    """Extract (mu_u (8,), Sigma_u (8,8), info_gain_w) from a room member record."""
     scores = member.get("category_scores") or {}
     mean = np.array(
-        [float((scores.get(a) or {}).get("mean", 0.0)) for a in AXIS_ORDER],
+        [
+            float(
+                (scores.get(a) or {}).get(
+                    "z_mean",
+                    (scores.get(a) or {}).get("mean", 0.0),
+                )
+            )
+            for a in AXIS_ORDER
+        ],
         dtype=np.float64,
     )
     var = np.array(
-        [float((scores.get(a) or {}).get("variance", 0.50)) for a in AXIS_ORDER],
+        [max(0.05, float((scores.get(a) or {}).get("variance", 0.50))) for a in AXIS_ORDER],
         dtype=np.float64,
     )
-    emb = _parse_embedding(member.get("mood_embedding"))
-    return mean, var, emb
+    sigma_u = np.diag(var)
+    # Approximate information gain from diagonal posterior variance reduction vs unit prior
+    info_gain = max(0.0, float(0.5 * np.sum(np.maximum(0.0, -np.log(np.minimum(var, 1.0))))))
+    w_u = float(np.clip(info_gain / 1.5, 0.35, 1.0))
+    return mean, sigma_u, w_u
 
 
 def compute_pareto_frontier(utility_matrix: np.ndarray) -> list[int]:
-    """Return indices of Pareto-efficient candidates (not dominated by any other candidate).
-
-    utility_matrix has shape (num_candidates, num_members).
-    """
+    """Return indices of Pareto-efficient candidates (front F_0)."""
     n = utility_matrix.shape[0]
     if n == 0:
         return []
@@ -59,7 +64,6 @@ def compute_pareto_frontier(utility_matrix: np.ndarray) -> list[int]:
     for i in range(n):
         if not is_efficient[i]:
             continue
-        # Candidate j dominates i if all utilities >= and at least one >
         ge_all = np.all(utility_matrix >= utility_matrix[i], axis=1)
         gt_any = np.any(utility_matrix > utility_matrix[i], axis=1)
         if np.any(ge_all & gt_any):
@@ -67,23 +71,61 @@ def compute_pareto_frontier(utility_matrix: np.ndarray) -> list[int]:
     return [int(i) for i in np.where(is_efficient)[0]]
 
 
+def _nsga2_front_ranks(utility_matrix: np.ndarray, max_fronts: int = 5) -> np.ndarray:
+    """Assign NSGA-II non-dominated front ranks (0 = Pareto frontier, 1 = second front, ...)."""
+    n = utility_matrix.shape[0]
+    ranks = np.full(n, max_fronts, dtype=np.int32)
+    remaining = np.arange(n, dtype=np.int64)
+
+    for front in range(max_fronts):
+        if remaining.size == 0:
+            break
+        sub = utility_matrix[remaining]
+        front_local = compute_pareto_frontier(sub)
+        if not front_local:
+            break
+        front_global = remaining[front_local]
+        ranks[front_global] = front
+        keep = np.ones(remaining.size, dtype=bool)
+        keep[front_local] = False
+        remaining = remaining[keep]
+
+    return ranks
+
+
+def ces_atkinson_welfare(
+    norm_utilities: np.ndarray,
+    weights: np.ndarray | None = None,
+    rho: float = CES_RHO,
+) -> float:
+    """Info-gain weighted CES / Atkinson social welfare W_rho = (sum w_u u_u^rho / sum w_u)^(1/rho)."""
+    u = np.clip(np.asarray(norm_utilities, dtype=np.float64), 0.05, 1.0)
+    w = np.ones_like(u) if weights is None else np.asarray(weights, dtype=np.float64)
+    w_sum = max(float(np.sum(w)), 1e-8)
+    if abs(rho) < 1e-6:
+        return float(math.exp(float(np.sum(w * np.log(u))) / w_sum))
+    powered = float(np.sum(w * (u ** rho)) / w_sum)
+    return float(max(powered, 1e-12) ** (1.0 / rho))
+
+
 def hybrid_nash_least_misery(utilities: np.ndarray, alpha: float = 0.45) -> tuple[float, float, float]:
-    """Compute (combined_score, least_misery, nash_welfare) for a candidate's member utilities."""
-    clipped = np.clip(utilities, 1e-4, 1.0)
+    """Compute (ces_welfare, least_misery, nash_welfare) (backward-compatible signature)."""
+    del alpha
+    clipped = np.clip(np.asarray(utilities, dtype=np.float64), 0.05, 1.0)
     least_misery = float(np.min(clipped))
     nash_welfare = float(math.exp(float(np.mean(np.log(clipped)))))
-    combined = alpha * least_misery + (1.0 - alpha) * nash_welfare
-    return combined, least_misery, nash_welfare
+    ces = ces_atkinson_welfare(clipped, rho=CES_RHO)
+    return ces, least_misery, nash_welfare
 
 
 def compute_pairwise_compatibility(members: list[dict[str, Any]]) -> dict[str, Any]:
-    """Pairwise cosine compatibility in 8D mood space + most aligned & most opposite pairs."""
+    """Pairwise cosine compatibility in 8D Blom mood space + most aligned & most opposite pairs."""
     if len(members) < 2:
         return {"pairs": [], "most_aligned": None, "most_opposite": None}
 
     vecs = []
     for m in members:
-        mean, _, _ = _member_arrays(m)
+        mean, _, _ = _member_profile(m)
         norm = float(np.linalg.norm(mean))
         vecs.append(mean / norm if norm > 1e-8 else np.zeros(len(AXIS_ORDER)))
 
@@ -112,23 +154,29 @@ def project_2d_svd(
     member_means: list[np.ndarray],
     candidate_axes: list[np.ndarray],
 ) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
-    """Project members and bridge candidates into shared 2D latent vibe coordinates via exact SVD."""
+    """Member-anchored 2D SVD projection: fit basis on members (augmented if <3) and project candidates."""
     n_m = len(member_means)
     n_c = len(candidate_axes)
     if n_m + n_c == 0:
         return [], []
 
-    X = np.vstack(member_means + candidate_axes).astype(np.float64)
-    X_centered = X - np.mean(X, axis=0, keepdims=True)
+    M = np.vstack(member_means).astype(np.float64) if n_m > 0 else np.zeros((0, len(AXIS_ORDER)))
+    C = np.vstack(candidate_axes).astype(np.float64) if n_c > 0 else np.zeros((0, len(AXIS_ORDER)))
+    X = np.vstack([M, C]) if (n_m > 0 and n_c > 0) else (M if n_m > 0 else C)
 
-    if X_centered.shape[0] < 2 or float(np.linalg.norm(X_centered)) < 1e-9:
+    anchor = M if n_m >= 3 else X
+    center = np.mean(anchor, axis=0, keepdims=True)
+    anchor_c = anchor - center
+    X_c = X - center
+
+    if anchor_c.shape[0] < 2 or float(np.linalg.norm(anchor_c)) < 1e-9:
         zeros = [(0.0, 0.0)] * (n_m + n_c)
         return zeros[:n_m], zeros[n_m:]
 
-    U, S, _Vt = np.linalg.svd(X_centered, full_matrices=False)
-    coords = np.zeros((X_centered.shape[0], 2), dtype=np.float64)
-    k = min(2, U.shape[1])
-    coords[:, :k] = U[:, :k] * S[:k]
+    _U, _S, Vt = np.linalg.svd(anchor_c, full_matrices=False)
+    k = min(2, Vt.shape[0])
+    coords = np.zeros((X_c.shape[0], 2), dtype=np.float64)
+    coords[:, :k] = X_c @ Vt[:k].T
 
     max_abs = float(np.max(np.abs(coords)))
     if max_abs > 1e-8:
@@ -140,92 +188,113 @@ def project_2d_svd(
 
 def compute_group_consensus(
     members: list[dict[str, Any]],
-    candidates: list[dict[str, Any]],
+    candidates: list[dict[str, Any]] | CatalogMatrix,
     top_k: int = 5,
     alpha: float = 0.45,
+    *,
+    artifacts: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run Pareto + Rawlsian Least Misery + Nash Social Welfare + MMR + 2D SVD Map."""
-    if not members or not candidates:
+    """Full-catalog |G|xN Kalai-Smorodinsky + CES/Atkinson Welfare + NSGA-II + Conditional DPP."""
+    del alpha
+    if not members:
         return {
             "candidates": [],
             "compatibility": {"pairs": [], "most_aligned": None, "most_opposite": None},
             "vibe_map_2d": {"members": [], "candidates": []},
         }
 
-    parsed_members = [_member_arrays(m) for m in members]
-    member_means = [pm[0] for pm in parsed_members]
-
-    n_cand = len(candidates)
-    n_mem = len(members)
-    util_matrix = np.zeros((n_cand, n_mem), dtype=np.float64)
-    cand_embs: list[np.ndarray] = []
-    cand_axes: list[np.ndarray] = []
-
-    for ci, c in enumerate(candidates):
-        item_axes = _title_axis_vector(c.get("vibe_axes"))
-        item_emb = _parse_embedding(c.get("embedding"))
-        q_mult = _quality_prior(float(c.get("vote_average") or 6.5), int(c.get("vote_count") or 0))
-        cand_axes.append(item_axes)
-        cand_embs.append(item_emb)
-
-        for mi, (u_mean, u_var, u_emb) in enumerate(parsed_members):
-            _, p_sim = mahalanobis_similarity(item_axes, u_mean, u_var)
-            cos = float(np.dot(item_emb, u_emb)) if float(np.linalg.norm(item_emb)) > 0 else 0.0
-            s_sim = 0.5 * (cos + 1.0)
-            util_matrix[ci, mi] = float(np.clip((0.62 * p_sim + 0.38 * s_sim) * q_mult, 0.01, 0.99))
-
-    pareto_set = set(compute_pareto_frontier(util_matrix))
-
-    # Score every candidate under Hybrid Rawlsian + Nash Social Welfare
-    scored_rows: list[dict[str, Any]] = []
-    for ci, c in enumerate(candidates):
-        u_row = util_matrix[ci]
-        group_u, least_misery, nash = hybrid_nash_least_misery(u_row, alpha=alpha)
-        is_pareto = ci in pareto_set
-        scored_rows.append(
-            {
-                "idx": ci,
-                "candidate": c,
-                "item_axes": cand_axes[ci],
-                "item_emb": cand_embs[ci],
-                "is_pareto": is_pareto,
-                "group_score": group_u,
-                "least_misery": least_misery,
-                "nash_welfare": nash,
-                "member_scores": {
-                    members[mi]["display_name"]: round(float(u_row[mi]) * 100)
-                    for mi in range(n_mem)
-                },
+    if isinstance(candidates, CatalogMatrix):
+        catalog = candidates
+    else:
+        if not candidates:
+            return {
+                "candidates": [],
+                "compatibility": compute_pairwise_compatibility(members),
+                "vibe_map_2d": {"members": [], "candidates": []},
             }
-        )
+        catalog = build_catalog_matrix(candidates, artifacts=artifacts)
 
-    # Greedy MMR selection prioritizing Pareto-optimal frontier first
-    chosen: list[dict[str, Any]] = []
-    chosen_embs: list[np.ndarray] = []
-    remaining = list(scored_rows)
+    if catalog.size == 0:
+        return {
+            "candidates": [],
+            "compatibility": compute_pairwise_compatibility(members),
+            "vibe_map_2d": {"members": [], "candidates": []},
+        }
 
-    while remaining and len(chosen) < top_k:
-        pareto_pool = [r for r in remaining if r["is_pareto"]]
-        active_pool = pareto_pool if pareto_pool else remaining
+    if artifacts is None:
+        try:
+            artifacts = load_v2_artifacts()
+        except FileNotFoundError:
+            artifacts = None
+    r_cat = np.asarray(artifacts["R_cat"], dtype=np.float64) if (artifacts and "R_cat" in artifacts) else None
+    _, _, lambda0 = build_correlated_prior(21, r_cat=r_cat)
 
-        def _mmr(r: dict[str, Any]) -> float:
-            if not chosen_embs or float(np.linalg.norm(r["item_emb"])) == 0:
-                return r["group_score"]
-            redundancy = max(0.0, max(float(np.dot(r["item_emb"], ce)) for ce in chosen_embs))
-            return 0.80 * r["group_score"] + 0.20 * (1.0 - redundancy)
+    parsed = [_member_profile(m) for m in members]
+    member_means = [p[0] for p in parsed]
+    weights = np.array([p[2] for p in parsed], dtype=np.float64)
+    n_mem = len(members)
+    n_cat = catalog.size
 
-        best = max(active_pool, key=_mmr)
-        chosen.append(best)
-        chosen_embs.append(best["item_emb"])
-        remaining = [r for r in remaining if r["idx"] != best["idx"]]
+    # 1. Exact full-catalog |G| x N raw core utility matrix
+    raw_u = np.zeros((n_cat, n_mem), dtype=np.float64)
+    for mi, (mu_u, sig_u, _wu) in enumerate(parsed):
+        u_core, _, _, _ = compute_core_utility_single(catalog, mu_u, sig_u)
+        raw_u[:, mi] = u_core
 
-    # Project members + chosen bridge titles into 2D SVD space
-    mem_pts, cand_pts = project_2d_svd(member_means, [r["item_axes"] for r in chosen])
+    # 2. Outlier- & Noise-Proof [P10, P95] Kalai-Smorodinsky normalization per member
+    norm_u = np.zeros_like(raw_u)
+    for mi in range(n_mem):
+        col = raw_u[:, mi]
+        p10 = float(np.percentile(col, 10)) if n_cat >= 4 else float(np.min(col))
+        p95 = float(np.percentile(col, 95)) if n_cat >= 4 else float(np.max(col))
+        denom = max(p95 - p10, 0.15)
+        norm_u[:, mi] = np.clip((col - p10) / denom, 0.05, 1.0)
+
+    # 3. Info-gain weighted CES/Atkinson welfare (rho = -1.5)
+    w_sum = max(float(np.sum(weights)), 1e-8)
+    ces_scores = np.power(
+        np.maximum(np.sum((norm_u ** CES_RHO) * weights[None, :], axis=1) / w_sum, 1e-12),
+        1.0 / CES_RHO,
+    )
+    least_misery_arr = np.min(norm_u, axis=1)
+    nash_arr = np.exp(np.mean(np.log(norm_u), axis=1))
+
+    # 4. Pre-shortlist top 120 by CES for fast NSGA-II front ranking + Conditional DPP slate
+    short_k = min(120, n_cat)
+    short_idx = np.argsort(-ces_scores)[:short_k]
+    front_ranks = _nsga2_front_ranks(norm_u[short_idx], max_fronts=5)
+
+    # Greedy NSGA-II front-priority + Conditional DPP top_k selection
+    chosen_global: list[int] = []
+    chosen_pareto: list[bool] = []
+    used_local: set[int] = set()
+
+    while len(chosen_global) < min(top_k, short_k):
+        avail_local = [li for li in range(short_k) if li not in used_local]
+        if not avail_local:
+            break
+        min_front = int(min(front_ranks[li] for li in avail_local))
+        pool_local = [li for li in avail_local if int(front_ranks[li]) == min_front]
+        pool_global = short_idx[pool_local]
+
+        dpp_gain = dpp_marginal_gain(catalog, pool_global, tuple(chosen_global), lambda0)
+        obj = ces_scores[pool_global] + GROUP_DPP_BETA * dpp_gain
+        best_pos = int(np.argmax(obj))
+        best_local = pool_local[best_pos]
+        best_global = int(pool_global[best_pos])
+
+        chosen_global.append(best_global)
+        chosen_pareto.append(min_front == 0)
+        used_local.add(best_local)
+
+    # 5. Member-anchored 2D SVD map
+    mem_pts, cand_pts = project_2d_svd(member_means, [catalog.Z[gi] for gi in chosen_global])
 
     serialized_candidates = []
     map_candidates = []
-    for pos, r in enumerate(chosen):
-        c = r["candidate"]
+    for pos, gi in enumerate(chosen_global):
+        c = catalog.raw_rows[gi]
+        g_pct = round(float(np.clip(ces_scores[gi] * 100.0, 10.0, 99.0)))
         serialized_candidates.append(
             {
                 "title_id": int(c["id"]),
@@ -237,13 +306,17 @@ def compute_group_consensus(
                 "genres": c.get("genres") or [],
                 "poster_path": c.get("poster_path"),
                 "poster_palette": c.get("poster_palette") or {},
+                "trailer_youtube_key": c.get("trailer_youtube_key"),
                 "watch_providers_tr": c.get("watch_providers_tr") or [],
                 "vote_average": float(c.get("vote_average") or 0.0),
-                "group_match_percent": round(float(np.clip(r["group_score"] * 100.0, 10.0, 99.0))),
-                "least_misery_percent": round(float(r["least_misery"] * 100.0)),
-                "nash_welfare_percent": round(float(r["nash_welfare"] * 100.0)),
-                "is_pareto_optimal": r["is_pareto"],
-                "member_scores": r["member_scores"],
+                "group_match_percent": g_pct,
+                "least_misery_percent": round(float(least_misery_arr[gi] * 100.0)),
+                "nash_welfare_percent": round(float(nash_arr[gi] * 100.0)),
+                "is_pareto_optimal": chosen_pareto[pos],
+                "member_scores": {
+                    members[mi]["display_name"]: round(float(norm_u[gi, mi] * 100.0))
+                    for mi in range(n_mem)
+                },
             }
         )
         map_candidates.append(
@@ -252,7 +325,7 @@ def compute_group_consensus(
                 "title": c["title"],
                 "x": cand_pts[pos][0],
                 "y": cand_pts[pos][1],
-                "group_match_percent": round(float(np.clip(r["group_score"] * 100.0, 10.0, 99.0))),
+                "group_match_percent": g_pct,
             }
         )
 
@@ -280,17 +353,13 @@ def resolve_room_votes(
     members: list[dict[str, Any]],
     candidates: list[dict[str, Any]],
 ) -> dict[str, Any]:
-    """Evaluate secret 👍/👎/super_veto ballots and check unanimous or final consensus."""
+    """Evaluate budgeted secret ballots (max 1 super_veto/member) for unanimous or consensus win."""
     if not members or not candidates:
         return {"finished": False, "winning_title_id": None, "tally": {}}
 
     n_mem = len(members)
     tally: dict[str, dict[str, Any]] = {}
-    voted_members = 0
-
-    for m in members:
-        if m.get("votes"):
-            voted_members += 1
+    voted_members = sum(1 for m in members if m.get("votes"))
 
     for cand in candidates:
         tid = str(cand["title_id"])
@@ -313,17 +382,11 @@ def resolve_room_votes(
             "group_match_percent": cand.get("group_match_percent", 0),
         }
 
-    # Instant win: unanimous 👍 on any non-vetoed candidate
-    unanimous = [
-        int(tid)
-        for tid, t in tally.items()
-        if not t["vetoed"] and t["up"] == n_mem
-    ]
+    unanimous = [int(tid) for tid, t in tally.items() if not t["vetoed"] and t["up"] == n_mem]
     if unanimous:
         best_id = max(unanimous, key=lambda x: tally[str(x)]["group_match_percent"])
         return {"finished": True, "winning_title_id": best_id, "reason": "unanimous", "tally": tally}
 
-    # All members voted: pick best non-vetoed net approval (fallback to top group score if all vetoed)
     if voted_members >= n_mem:
         non_vetoed = [int(tid) for tid, t in tally.items() if not t["vetoed"]]
         pool = non_vetoed if non_vetoed else [int(c["title_id"]) for c in candidates]

@@ -105,6 +105,7 @@ export interface RecommendationItem {
     tmdb_id: number;
     media_type: "movie" | "tv";
     title: string;
+    original_language?: string | null;
     release_year: number | null;
     runtime_minutes: number | null;
     overview: string | null;
@@ -114,6 +115,7 @@ export interface RecommendationItem {
       dominant_hex?: string[];
       lighting_cue?: string;
     };
+    trailer_youtube_key?: string | null;
     watch_providers_tr: { id: number; name: string; logo_path: string | null }[];
     popularity: number;
     vote_average: number;

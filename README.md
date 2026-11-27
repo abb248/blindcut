@@ -49,44 +49,34 @@ Instead of asking *"What genre do you like?"* and trapping viewers in historical
 
 ---
 
-## Mathematical Formulation
+## Mathematical Formulation (Algorithm v2)
 
-### 1. Precision-Weighted Bayesian Mood Inference (Drift-Diffusion Latency + Shannon Entropy)
-Each session starts with a circadian Gaussian prior $\mathcal{N}(\boldsymbol{\mu}_0, \operatorname{diag}(\boldsymbol{\sigma}_0^2))$ over 8 psychometric-cinematic axes $\mathbf{z} \in [-1, 1]^8$. Each interaction $k$ yields observation $y_{k,j}$ whose noise variance scales with response latency $t_k$ and hesitation edits $c_k$:
+### 1. Isotropic Semantic Manifold & Blom Rank-Gaussian Calibration
+Catalog titles ($N \approx 1{,}400+$ narrative movies & TV series filtered against concerts, shorts, OVAs, and unvetted documentaries) are encoded via two-stream multilingual embeddings (`paraphrase-multilingual-MiniLM-L12-v2`, ONNX, **0 live LLM API calls**) and projected through **All-but-the-Top ($k=2$)** isotropy removal to eliminate cone collapse:
 
-$$\sigma_k^2 = \sigma_{\text{base}}^2 \left(1 + \beta_t \max\!\left(0, \ln\frac{t_k}{t_{\text{ref}}}\right) + \beta_c c_k\right), \qquad \tau_k = \frac{w_k}{\sigma_k^2}$$
+$$\tilde{\mathbf{e}}_i = \frac{(I_{384} - U_2 U_2^\top)(\mathbf{e}_i - \boldsymbol{\mu}_{\text{cat}})}{\|(I_{384} - U_2 U_2^\top)(\mathbf{e}_i - \boldsymbol{\mu}_{\text{cat}})\|_2} \in \mathbb{S}^{383}$$
 
-Posterior mean, within-axis conflict-inflated variance, and differential **Shannon entropy** are computed in closed form:
+Bilingual multi-prototype axes (4 EN + 4 TR sentences per pole) are fused with sRGB-linearized **OKLab** poster photometry (`atmosphere_light`) and media-stratified log-runtime (`patience_pacing`), then mapped through **Marginal Blom Rank-Gaussianization** into an exact $\mathcal{N}(0, 1)^8$ coordinate space with a 376D orthogonal complement $P_V^\perp = I_{384} - Q_V Q_V^\top$ for zero double-counting.
 
-$$\Lambda_j = \sigma_{0,j}^{-2} + \sum_{k \in \mathcal{O}_j} \tau_k, \qquad \mu_{\text{post},j} = \frac{\sigma_{0,j}^{-2}\mu_{0,j} + \sum_{k \in \mathcal{O}_j} \tau_k y_{k,j}}{\Lambda_j}$$
+### 2. Multivariate 4PL Expected-Fisher IRT Inference & Skill-Invariant Telemetry
+Starting from a catalog-correlated Gaussian prior $\mathcal{N}(\boldsymbol{\mu}_0(h), \Sigma_0)$ with $\Sigma_0 = 0.65 R_{\text{cat}} + 0.35 I_8$, raw interactions are pre-frozen once into immutable `DecodedObservation` tuples (Shifted-Wald reading-time reliability, $\varepsilon^2$-canceling arcade PD trajectory decoding, dual-anchor Kuramoto tempo coherence, and 3-stage length-stratified Turkish Cloze free-text calibration with OOD/negation/FWER gates). A 4-step damped **Expected-Fisher (Gauss-Newton) IRLS** solver combines `binary_4pl`, `multinomial_4pl`, and Student-$t$ ($\nu=4$) likelihoods, outputting a proper SPD posterior $(\boldsymbol{\mu}_u, \Sigma_u)$ and matching users against **12 Balanced Spherical $k$-Means** prototypes (plus a Wald-gated liminal archetype).
 
-$$\sigma_{\text{post},j}^2 = \Lambda_j^{-1} + \lambda_{\text{conflict}} s_j^2, \qquad H_j = \frac{1}{2}\ln\!\left(2\pi e\,\sigma_{\text{post},j}^2\right)$$
+### 3. Full-Catalog Log Bayes Factor, Strictly-PD Composite DPP & 4-Window Selection
+All eligible titles are scored in `< 1 ms` in RAM using a damped **Log Bayes Factor** (canceling 8D inner-ball hubness) fused additively with 376D CSLS-centered orthogonal text nuance and language-aware Empirical Bayes LCB quality $\tilde{Q}(i)$:
 
-### 2. Covariance-Aware Mahalanobis + 384D Spherical Cosine Fusion
-Each catalog title is represented by an 8D multimodal vibe vector and an L2-normalized 384D embedding (`paraphrase-multilingual-MiniLM-L12-v2`). Fit fuses **precision-weighted Mahalanobis distance** (strict on high-confidence axes, relaxed on conflicted/uncertain axes) with 384D cosine similarity:
+$$U_{\text{core}}(i \mid u) = \frac{1}{8}\left[-\frac{1}{2}(\mathbf{z}_i - \boldsymbol{\mu}_u)^\top (\Sigma_u + 0.25 I_8)^{-1}(\mathbf{z}_i - \boldsymbol{\mu}_u) + \frac{\lambda_{\text{hub}}}{2}\tilde{\mathbf{z}}_i^\top (\Sigma_0 + 0.25 I_8)^{-1}\tilde{\mathbf{z}}_i\right] + \gamma_{\text{sem}} S_{\text{sem}}^\perp(u, i) + 0.14\,\tilde{Q}(i)$$
 
-$$d_M(\mathbf{x}_i, \boldsymbol{\mu}_{\text{post}}) = \sqrt{\sum_{j=1}^{8} \frac{(x_{i,j} - \mu_{\text{post},j})^2}{\sigma_{\text{post},j}^2 + \epsilon}}, \qquad S_{\text{psych}}(i) = \exp\!\left(-\frac{d_M^2}{2\kappa}\right)$$
+- **Core Match ($i_1$):** Maximizes $U_{\text{core}}(i \mid u)$.
+- **Blindspot ($i_2$):** Cross-genre surprise ($1 - K_{\text{genre}}$) + $O(1)$ Schur-complement **Strictly-PD Composite DPP** diversity gain $\Delta_{\text{DPP}}(i \mid A)$.
+- **Hidden Gem ($i_3$):** Log-Exposure Band-Pass centered at $\ln 1200$ rewarding positive OLS quality residuals + DPP diversity.
+- **Counter-Mood ($i_4$):** Two-regime reflection (`therapeutic_relief` vs `energizing_contrast`) enforcing $\ge 2$ opposite-sign flipped axes.
 
-### 3. Popularity Debiasing (IPS) & 3-Window Diversity (MMR)
-- **Core Match:** Maximizes fused Mahalanobis-cosine relevance.
-- **Blindspot (Wildcard):** Maximizes latent psychometric fit while rewarding cross-genre surprise (`1 - Jaccard(genres)`) and MMR diversity.
-- **Hidden Gem:** Applies **Inverse Propensity Scoring** $\left(\frac{1}{\ln(e + \text{pop}_i)}\right)^{\gamma}$ with MMR redundancy penalty.
-- **Counter-Mood:** Softly reflects emotional/tension/light axes for cathartic escape.
+### 4. Exact Counterfactual Antithetic Permutation Shapley XAI & LOSO Witness
+Every card is explained by running **$P=32$ Antithetic Permutation Shapley** in a single batched `(B, 8, 8)` Expected-Fisher solve over the true shift-invariant Contrastive Margin $M_w(i^* \mid S)$ against top-10 rivals, paired with Leave-One-Signal-Out (LOSO) margin/rank witnesses and 4 hard truthfulness invariants (Causal Gate, Signal–Axis–Film Triple Alignment, Channel Separation, and Epistemic Calibration; abstained text and confounded arcade trials are bitwise Null-Players with $\phi_k \equiv 0$).
 
-### 4. Shapley-Style Additive Signal Attribution (XAI)
-Every recommendation attributes exact precision-weighted marginal contributions $\phi_k(i)$ per user signal $k$:
-
-$$\phi_k(i) = \sum_{j} \frac{\tau_k}{\Lambda_j}\, y_{k,j}\, x_{i,j}$$
-
-### 5. Group Recommender Engine (Pareto Frontier + Rawlsian Maximin & Nash Social Welfare + 2D SVD)
-For friend rooms ($|G| \ge 2$), strictly dominated candidates are pruned via the **Pareto-efficient frontier** $\mathcal{P}(M)$, then ranked by a hybrid **Rawlsian Least Misery + Nash Social Welfare** objective:
-
-$$U_{\text{group}}(m) = \alpha \min_{u \in G} s_u(m) + (1 - \alpha)\left(\prod_{u \in G} \max(\epsilon, s_u(m))\right)^{1/|G|}$$
-
-Centered **Singular Value Decomposition (SVD)** projects friends and bridge candidates into a shared 2D latent mood map before a secret 👍/👎/**Super Veto** ballot resolves the winner.
-
-### 6. Bayesian Beta-Bernoulli & Thompson Sampling Weight Calibration
-User feedback (`hit` / `miss` / `already_watched_*`) updates a conjugate $\text{Beta}(\alpha_p, \beta_p)$ reliability distribution per prompt $p$, smoothly calibrating prompt weights $w_p \in [0.40, 1.80]$.
+### 5. Game-Theoretic Group Consensus & Safeguarded Online Calibration
+- **Friend Rooms (`/room`):** Exact full-catalog $|G|\times N$ matrix, robust `[P10, P95]` **Kalai-Smorodinsky** normalization, info-gain weighted **CES / Atkinson Social Welfare** ($\rho = -1.5$), **NSGA-II** non-dominated fronts + Conditional DPP top-5 slate, member-anchored **2D SVD** map, and budgeted secret veto ballot.
+- **Online Calibration:** Safeguarded Shapley-weighted $\text{Beta}(10, 10)$ updates ($\eta_p \le 0.35$, decay `0.995`, $w_p \in [0.65, 1.35]$).
 
 ---
 
@@ -97,15 +87,16 @@ User feedback (`hit` / `miss` / `already_watched_*`) updates a conjugate $\text{
    cp backend/.env.example backend/.env
    cp frontend/.env.example frontend/.env.local
    ```
-2. Apply Supabase schema & RLS migrations:
+2. Apply Supabase schema, RLS, and v2 catalog migrations:
    ```bash
    psql "$DATABASE_URL" -f supabase/migrations/001_init.sql
    psql "$DATABASE_URL" -f supabase/migrations/002_rls_security.sql
+   psql "$DATABASE_URL" -f supabase/migrations/003_v2_catalog_trailers.sql
    ```
-3. Ingest catalog & seed 56 interactive prompts:
+3. Ingest clean narrative catalog & seed interactive prompts:
    ```bash
    cd backend && uv sync
-   uv run python -m pipeline.ingest --movies 240 --tv 80
+   uv run python -m pipeline.ingest --movies 900 --tv 250
    uv run python -m pipeline.seed_prompts
    ```
 4. Start backend (`http://localhost:8000`) and frontend (`http://localhost:3000`):
@@ -116,7 +107,7 @@ User feedback (`hit` / `miss` / `already_watched_*`) updates a conjugate $\text{
 
 ## Automated Verification
 ```bash
-cd backend && uv run ruff check . && uv run pytest -v   # 21 mathematical & API tests
+cd backend && uv run ruff check . && uv run pytest -v   # 28 tests incl. 7 adversarial CI gates (G1–G7)
 cd frontend && pnpm lint && pnpm test && pnpm build     # TypeScript + 7 Vitest + Next.js build
 ```
 

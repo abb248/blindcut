@@ -1,0 +1,30 @@
+{
+  "catalog_size": 1415,
+  "axis_order": [
+    "patience_pacing",
+    "tension_risk",
+    "atmosphere_light",
+    "emotional_depth",
+    "cognitive_mystery",
+    "order_chaos",
+    "escapism_realism",
+    "social_warmth"
+  ],
+  "tau_orth": 0.16,
+  "ols_fits": {
+    "en_movie": {
+      "slope": 0.07311,
+      "intercept": 6.7458
+    },
+    "other": {
+      "slope": 0.15009,
+      "intercept": 6.78162
+    }
+  },
+  "short_median_norm": 0.48515,
+  "short_tau_ood": 0.7479,
+  "phrase_median_norm": 0.47316,
+  "phrase_tau_ood": 0.73024,
+  "max_pole_cosine": 0.4417,
+  "max_axis_corr": 0.515
+}
